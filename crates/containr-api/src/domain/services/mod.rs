@@ -387,6 +387,13 @@ pub struct RevealEnvVarResponse {
     pub value: String,
 }
 
+/// newly rotated deploy webhook secret; shown only in this response
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct RotateDeployWebhookResponse {
+    pub webhook_token: String,
+    pub webhook_path: String,
+}
+
 #[derive(Debug, Clone, Deserialize, ToSchema)]
 pub struct EnvVarRequest {
     pub key: String,
@@ -868,6 +875,32 @@ impl ServiceSvc {
         Ok(settings_response(&app, &service))
     }
 
+    /// rotates the deploy webhook token and returns the new secret once.
+    /// settings and mcp reads only ever expose the redacted form.
+    pub fn rotate_deploy_webhook_token(
+        &self,
+        user_id: Uuid,
+        service_id: Uuid,
+    ) -> ApiResult<RotateDeployWebhookResponse> {
+        let (mut app, service) =
+            resolve_owned_app_service_record(&self.state, user_id, service_id)?;
+        let secret = app.rotate_deploy_webhook_token();
+        app.updated_at = Utc::now();
+        self.state.db.save_app(&app).map_err(internal_error)?;
+        info!(
+            user_id = %user_id,
+            service_id = %service_id,
+            "rotated deploy webhook token"
+        );
+        Ok(RotateDeployWebhookResponse {
+            webhook_token: secret.clone(),
+            webhook_path: format!(
+                "/webhooks/deploy/{}?token={}",
+                service.id, secret
+            ),
+        })
+    }
+
     /// resolves what an update would change without persisting anything:
     /// validations, mount migrations and field-level diff included
     pub async fn preview_service_update(
@@ -1023,7 +1056,7 @@ impl ServiceSvc {
             }
             if auto_deploy.regenerate_webhook_token == Some(true) {
                 app.deploy_webhook_token = None;
-                let _ = app.ensure_deploy_webhook_token();
+                app.ensure_deploy_webhook_token();
             }
         }
 
@@ -2685,7 +2718,11 @@ fn settings_response(
     app: &App,
     service: &ContainerService,
 ) -> ServiceSettingsResponse {
-    let webhook_token = app.deploy_webhook_token.clone().unwrap_or_default();
+    let webhook_configured = app
+        .deploy_webhook_token
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|value| !value.is_empty());
     ServiceSettingsResponse {
         service_id: service.id.to_string(),
         resource_kind: "app_service".to_string(),
@@ -2699,11 +2736,12 @@ fn settings_response(
             watch_paths: app.auto_deploy_watch_paths.clone(),
             cleanup_stale_deployments: app
                 .auto_deploy_cleanup_stale_deployments,
-            webhook_path: format!(
-                "/webhooks/deploy/{}?token={}",
-                service.id, webhook_token
-            ),
-            webhook_token,
+            webhook_path: format!("/webhooks/deploy/{}", service.id),
+            webhook_token: if webhook_configured {
+                SECRET_MASK.to_string()
+            } else {
+                String::new()
+            },
         },
         service: service_settings_service_response(service),
     }
@@ -2713,9 +2751,9 @@ fn settings_response(
 /// per key; anything else is compared whole
 const KEYED_ARRAY_FIELDS: &[&str] = &["key", "name", "path"];
 
-fn keyed_array<'a>(
-    items: &'a [serde_json::Value],
-) -> Option<std::collections::BTreeMap<String, &'a serde_json::Value>> {
+fn keyed_array(
+    items: &[serde_json::Value],
+) -> Option<std::collections::BTreeMap<String, &serde_json::Value>> {
     if items.is_empty() {
         return None;
     }
@@ -4356,7 +4394,8 @@ async fn validate_app_service_domains(
     }
 
     if !cloudflare_domains.is_empty() {
-        validate_cloudflare_domains(state, &cloudflare_domains).await?;
+        validate_cloudflare_domains(state, &cloudflare_domains, app.owner_id)
+            .await?;
     }
 
     for domain in domains.iter().chain(cloudflare_domains.iter()) {
@@ -4384,6 +4423,7 @@ async fn validate_app_service_domains(
 async fn validate_cloudflare_domains(
     state: &AppState,
     domains: &[String],
+    owner_id: Uuid,
 ) -> ApiResult<()> {
     let connected = state
         .db
@@ -4399,6 +4439,24 @@ async fn validate_cloudflare_domains(
                         .to_string(),
             }),
         ));
+    }
+
+    for domain in domains {
+        if !state
+            .db
+            .cloudflare_domain_allowed(owner_id, domain)
+            .map_err(internal_error)?
+        {
+            return Err((
+                StatusCode::FORBIDDEN,
+                Json(ErrorResponse {
+                    error: format!(
+                        "no cloudflare domain grant allows {} for this service                          owner; ask an admin to grant the domain first",
+                        domain
+                    ),
+                }),
+            ));
+        }
     }
 
     let Some(manager) = &state.cloudflare else {
@@ -5914,6 +5972,111 @@ mod services_test {
                     ask("POSTGRES_PASSWORD", None)
                 )
                 .is_err());
+        }
+
+        #[tokio::test]
+        async fn webhook_settings_are_redacted_and_rotation_returns_secret_once(
+        ) {
+            use super::super::{settings_response, ServiceSvc};
+
+            let (state, _dir) = state();
+            let app = app_with_mappings(&state.db, Vec::new());
+            state.db.save_app(&app).expect("save app");
+            let service = app.services[0].clone();
+
+            let settings = settings_response(&app, &service);
+            assert_eq!(settings.auto_deploy.webhook_token, "********");
+            assert!(!settings.auto_deploy.webhook_path.contains("token="));
+
+            let rotated = ServiceSvc::new(state.clone())
+                .rotate_deploy_webhook_token(app.owner_id, service.id)
+                .expect("rotate");
+            assert!(rotated.webhook_path.contains("token="));
+            assert!(!rotated.webhook_token.is_empty());
+            let stored = state
+                .db
+                .get_app(app.id)
+                .expect("load")
+                .expect("app")
+                .deploy_webhook_token
+                .expect("hash");
+            assert_ne!(stored, rotated.webhook_token);
+            assert!(stored.starts_with("sha256:"));
+        }
+
+        #[tokio::test]
+        async fn cloudflare_domains_require_owner_grants_and_are_unique() {
+            use super::super::{validate_app_service_domains, ServiceSvc};
+            use chrono::Utc;
+            use containr_common::models::{
+                CloudflareDomainGrant, CloudflareSettings, ServiceType,
+            };
+
+            let (state, _dir) = state();
+            let mut first = app_with_mappings(&state.db, Vec::new());
+            first.services[0].service_type = ServiceType::WebService;
+            first.services[0].domains = vec!["app.example.com".to_string()];
+            first.services[0].cloudflare_domains =
+                vec!["app.example.com".to_string()];
+
+            state
+                .db
+                .save_cloudflare_settings(&CloudflareSettings {
+                    api_token: "enc:token".to_string(),
+                    account_id: "acct".to_string(),
+                    tunnel_id: Some("tunnel".to_string()),
+                    tunnel_name: Some("containr".to_string()),
+                    tunnel_token: Some("enc:tunnel".to_string()),
+                    created_at: Utc::now(),
+                    updated_at: Utc::now(),
+                })
+                .expect("cloudflare settings");
+
+            let error = validate_app_service_domains(
+                &state,
+                &Config::default(),
+                &first,
+            )
+            .await
+            .expect_err("missing grant");
+            assert_eq!(error.0, StatusCode::FORBIDDEN);
+
+            state
+                .db
+                .save_cloudflare_domain_grant(&CloudflareDomainGrant::new(
+                    first.owner_id,
+                    "example.com".to_string(),
+                    None,
+                ))
+                .expect("save grant");
+            validate_app_service_domains(&state, &Config::default(), &first)
+                .await
+                .expect("grant allows hostname");
+            state.db.save_app(&first).expect("save first app");
+
+            let mut second = app_with_mappings(&state.db, Vec::new());
+            second.services[0].service_type = ServiceType::WebService;
+            second.services[0].domains = vec!["app.example.com".to_string()];
+            second.services[0].cloudflare_domains =
+                vec!["app.example.com".to_string()];
+            state
+                .db
+                .save_cloudflare_domain_grant(&CloudflareDomainGrant::new(
+                    second.owner_id,
+                    "example.com".to_string(),
+                    None,
+                ))
+                .expect("save second grant");
+            let error = validate_app_service_domains(
+                &state,
+                &Config::default(),
+                &second,
+            )
+            .await
+            .expect_err("duplicate hostname");
+            assert_eq!(error.0, StatusCode::CONFLICT);
+
+            let _ = ServiceSvc::new(state.clone());
         }
 
         #[tokio::test]

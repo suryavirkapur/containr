@@ -13,6 +13,10 @@ use crate::auth::{extract_bearer_token, validate_token};
 use crate::cloudflare::{CloudflareManager, DomainStatus};
 use crate::handlers::auth::ErrorResponse;
 use crate::state::AppState;
+use containr_common::models::{
+    normalize_cloudflare_hostname, CloudflareDomainGrant,
+    CloudflareTakeoverGrant,
+};
 use containr_runtime::ProxyRouteUpdate;
 
 /// connect request: a cloudflare api token and the account it manages
@@ -186,6 +190,329 @@ pub async fn list_cloudflare_zones(
             })
             .collect(),
     ))
+}
+
+/// cloudflare domain grant as administered by an admin
+#[derive(Debug, Serialize, ToSchema)]
+pub struct CloudflareDomainGrantResponse {
+    pub id: String,
+    pub owner_id: String,
+    pub owner_email: Option<String>,
+    /// domain or zone suffix; exact names and subdomains are allowed
+    pub domain: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CreateCloudflareDomainGrantRequest {
+    pub owner_id: Uuid,
+    /// domain or zone suffix, for example example.com or app.example.com
+    pub domain: String,
+}
+
+/// exact-hostname dns takeover approval
+#[derive(Debug, Serialize, ToSchema)]
+pub struct CloudflareTakeoverGrantResponse {
+    pub id: String,
+    pub owner_id: String,
+    pub owner_email: Option<String>,
+    pub hostname: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CreateCloudflareTakeoverGrantRequest {
+    pub owner_id: Uuid,
+    /// exact hostname whose pre-existing dns records may be overwritten once
+    pub hostname: String,
+}
+
+/// list admin-managed cloudflare domain grants
+#[utoipa::path(
+    get,
+    path = "/api/cloudflare/domain-grants",
+    tag = "settings",
+    security(("bearer" = [])),
+    responses(
+        (status = 200, description = "domain grants", body = [CloudflareDomainGrantResponse]),
+        (status = 401, description = "unauthorized", body = ErrorResponse),
+        (status = 403, description = "forbidden", body = ErrorResponse)
+    )
+)]
+pub async fn list_cloudflare_domain_grants(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<
+    Json<Vec<CloudflareDomainGrantResponse>>,
+    (StatusCode, Json<ErrorResponse>),
+> {
+    let _ = require_admin_user(&state, &headers).await?;
+    let grants = state
+        .db
+        .list_cloudflare_domain_grants()
+        .map_err(internal_error)?;
+    let mut response = Vec::new();
+    for grant in grants {
+        response.push(domain_grant_response(&state, grant));
+    }
+    Ok(Json(response))
+}
+
+/// allow one owner's services to use a cloudflare domain or zone suffix
+#[utoipa::path(
+    post,
+    path = "/api/cloudflare/domain-grants",
+    tag = "settings",
+    security(("bearer" = [])),
+    request_body = CreateCloudflareDomainGrantRequest,
+    responses(
+        (status = 201, description = "domain grant created", body = CloudflareDomainGrantResponse),
+        (status = 400, description = "invalid request", body = ErrorResponse),
+        (status = 401, description = "unauthorized", body = ErrorResponse),
+        (status = 403, description = "forbidden", body = ErrorResponse)
+    )
+)]
+pub async fn create_cloudflare_domain_grant(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<CreateCloudflareDomainGrantRequest>,
+) -> Result<
+    (StatusCode, Json<CloudflareDomainGrantResponse>),
+    (StatusCode, Json<ErrorResponse>),
+> {
+    let admin = require_admin_user(&state, &headers).await?;
+    let domain = normalize_cloudflare_hostname(&req.domain)
+        .ok_or_else(|| bad_request("domain must be a valid host name"))?;
+    if state
+        .db
+        .get_user(req.owner_id)
+        .map_err(internal_error)?
+        .is_none()
+    {
+        return Err(bad_request("owner not found"));
+    }
+    if let Some(existing) = state
+        .db
+        .list_cloudflare_domain_grants_by_owner(req.owner_id)
+        .map_err(internal_error)?
+        .into_iter()
+        .find(|grant| grant.domain == domain)
+    {
+        return Ok((
+            StatusCode::CREATED,
+            Json(domain_grant_response(&state, existing)),
+        ));
+    }
+    let grant = CloudflareDomainGrant::new(req.owner_id, domain, Some(admin));
+    state
+        .db
+        .save_cloudflare_domain_grant(&grant)
+        .map_err(internal_error)?;
+    state
+        .db
+        .list_cloudflare_domain_grants_by_owner(req.owner_id)
+        .map_err(internal_error)?
+        .into_iter()
+        .find(|stored| stored.domain == grant.domain)
+        .map(|stored| {
+            (
+                StatusCode::CREATED,
+                Json(domain_grant_response(&state, stored)),
+            )
+        })
+        .ok_or_else(|| internal_error("created domain grant not found"))
+}
+
+/// revoke a domain grant
+#[utoipa::path(
+    delete,
+    path = "/api/cloudflare/domain-grants/{id}",
+    tag = "settings",
+    params(("id" = Uuid, Path, description = "grant id")),
+    security(("bearer" = [])),
+    responses(
+        (status = 204, description = "domain grant deleted"),
+        (status = 401, description = "unauthorized", body = ErrorResponse),
+        (status = 403, description = "forbidden", body = ErrorResponse),
+        (status = 404, description = "not found", body = ErrorResponse)
+    )
+)]
+pub async fn delete_cloudflare_domain_grant(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    axum::extract::Path(id): axum::extract::Path<Uuid>,
+) -> Result<StatusCode, (StatusCode, Json<ErrorResponse>)> {
+    let _ = require_admin_user(&state, &headers).await?;
+    if !state
+        .db
+        .delete_cloudflare_domain_grant(id)
+        .map_err(internal_error)?
+    {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(ErrorResponse {
+                error: "domain grant not found".to_string(),
+            }),
+        ));
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// list exact-hostname dns takeover approvals
+#[utoipa::path(
+    get,
+    path = "/api/cloudflare/takeover-grants",
+    tag = "settings",
+    security(("bearer" = [])),
+    responses(
+        (status = 200, description = "takeover grants", body = [CloudflareTakeoverGrantResponse]),
+        (status = 401, description = "unauthorized", body = ErrorResponse),
+        (status = 403, description = "forbidden", body = ErrorResponse)
+    )
+)]
+pub async fn list_cloudflare_takeover_grants(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<
+    Json<Vec<CloudflareTakeoverGrantResponse>>,
+    (StatusCode, Json<ErrorResponse>),
+> {
+    let _ = require_admin_user(&state, &headers).await?;
+    let grants = state
+        .db
+        .list_cloudflare_takeover_grants()
+        .map_err(internal_error)?;
+    Ok(Json(
+        grants
+            .into_iter()
+            .map(|grant| takeover_grant_response(&state, grant))
+            .collect(),
+    ))
+}
+
+/// approve overwriting foreign dns records at one exact hostname once
+#[utoipa::path(
+    post,
+    path = "/api/cloudflare/takeover-grants",
+    tag = "settings",
+    security(("bearer" = [])),
+    request_body = CreateCloudflareTakeoverGrantRequest,
+    responses(
+        (status = 201, description = "takeover approved", body = CloudflareTakeoverGrantResponse),
+        (status = 400, description = "invalid request", body = ErrorResponse),
+        (status = 401, description = "unauthorized", body = ErrorResponse),
+        (status = 403, description = "forbidden", body = ErrorResponse)
+    )
+)]
+pub async fn create_cloudflare_takeover_grant(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<CreateCloudflareTakeoverGrantRequest>,
+) -> Result<
+    (StatusCode, Json<CloudflareTakeoverGrantResponse>),
+    (StatusCode, Json<ErrorResponse>),
+> {
+    let admin = require_admin_user(&state, &headers).await?;
+    let hostname = normalize_cloudflare_hostname(&req.hostname)
+        .ok_or_else(|| bad_request("hostname must be a valid host name"))?;
+    if state
+        .db
+        .get_user(req.owner_id)
+        .map_err(internal_error)?
+        .is_none()
+    {
+        return Err(bad_request("owner not found"));
+    }
+    if !state
+        .db
+        .cloudflare_domain_allowed(req.owner_id, &hostname)
+        .map_err(internal_error)?
+    {
+        return Err(bad_request(
+            "add a domain grant for this owner before approving takeover",
+        ));
+    }
+    let grant =
+        CloudflareTakeoverGrant::new(req.owner_id, hostname, Some(admin));
+    state
+        .db
+        .save_cloudflare_takeover_grant(&grant)
+        .map_err(internal_error)?;
+    Ok((
+        StatusCode::CREATED,
+        Json(takeover_grant_response(&state, grant)),
+    ))
+}
+
+/// revoke an exact-hostname dns takeover approval
+#[utoipa::path(
+    delete,
+    path = "/api/cloudflare/takeover-grants/{id}",
+    tag = "settings",
+    params(("id" = Uuid, Path, description = "takeover grant id")),
+    security(("bearer" = [])),
+    responses(
+        (status = 204, description = "takeover grant deleted"),
+        (status = 401, description = "unauthorized", body = ErrorResponse),
+        (status = 403, description = "forbidden", body = ErrorResponse),
+        (status = 404, description = "not found", body = ErrorResponse)
+    )
+)]
+pub async fn delete_cloudflare_takeover_grant(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    axum::extract::Path(id): axum::extract::Path<Uuid>,
+) -> Result<StatusCode, (StatusCode, Json<ErrorResponse>)> {
+    let _ = require_admin_user(&state, &headers).await?;
+    if !state
+        .db
+        .delete_cloudflare_takeover_grant(id)
+        .map_err(internal_error)?
+    {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(ErrorResponse {
+                error: "takeover grant not found".to_string(),
+            }),
+        ));
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+fn domain_grant_response(
+    state: &AppState,
+    grant: CloudflareDomainGrant,
+) -> CloudflareDomainGrantResponse {
+    CloudflareDomainGrantResponse {
+        id: grant.id.to_string(),
+        owner_id: grant.owner_id.to_string(),
+        owner_email: state
+            .db
+            .get_user(grant.owner_id)
+            .ok()
+            .flatten()
+            .map(|user| user.email),
+        domain: grant.domain,
+        created_at: grant.created_at.to_rfc3339(),
+    }
+}
+
+fn takeover_grant_response(
+    state: &AppState,
+    grant: CloudflareTakeoverGrant,
+) -> CloudflareTakeoverGrantResponse {
+    CloudflareTakeoverGrantResponse {
+        id: grant.id.to_string(),
+        owner_id: grant.owner_id.to_string(),
+        owner_email: state
+            .db
+            .get_user(grant.owner_id)
+            .ok()
+            .flatten()
+            .map(|user| user.email),
+        hostname: grant.hostname,
+        created_at: grant.created_at.to_rfc3339(),
+    }
 }
 
 async fn status_response(state: &AppState) -> CloudflareStatusResponse {

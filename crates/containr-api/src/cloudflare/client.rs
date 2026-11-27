@@ -35,6 +35,8 @@ pub struct DnsRecord {
     pub content: String,
     #[serde(default)]
     pub proxied: bool,
+    #[serde(default)]
+    pub comment: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -283,15 +285,14 @@ impl CloudflareClient {
         zone_id: &str,
         name: &str,
         content: &str,
-    ) -> Result<(), String> {
-        self.send::<serde_json::Value>(
+    ) -> Result<DnsRecord, String> {
+        self.send::<DnsRecord>(
             self.http
                 .post(format!("{}/zones/{}/dns_records", API_BASE, zone_id))
                 .json(&cname_record(name, content)),
             "create dns record",
         )
-        .await?;
-        Ok(())
+        .await
     }
 
     /// rewrites an existing record in place as a proxied cname to `content`,
@@ -302,8 +303,8 @@ impl CloudflareClient {
         record_id: &str,
         name: &str,
         content: &str,
-    ) -> Result<(), String> {
-        self.send::<serde_json::Value>(
+    ) -> Result<DnsRecord, String> {
+        self.send::<DnsRecord>(
             self.http
                 .put(format!(
                     "{}/zones/{}/dns_records/{}",
@@ -312,8 +313,7 @@ impl CloudflareClient {
                 .json(&cname_record(name, content)),
             "update dns record",
         )
-        .await?;
-        Ok(())
+        .await
     }
 
     pub async fn delete_dns_record(

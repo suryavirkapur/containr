@@ -175,6 +175,24 @@ pub async fn run_server(
             "/api/cloudflare/zones",
             get(cloudflare::list_cloudflare_zones),
         )
+        .route(
+            "/api/cloudflare/domain-grants",
+            get(cloudflare::list_cloudflare_domain_grants)
+                .post(cloudflare::create_cloudflare_domain_grant),
+        )
+        .route(
+            "/api/cloudflare/domain-grants/{id}",
+            delete(cloudflare::delete_cloudflare_domain_grant),
+        )
+        .route(
+            "/api/cloudflare/takeover-grants",
+            get(cloudflare::list_cloudflare_takeover_grants)
+                .post(cloudflare::create_cloudflare_takeover_grant),
+        )
+        .route(
+            "/api/cloudflare/takeover-grants/{id}",
+            delete(cloudflare::delete_cloudflare_takeover_grant),
+        )
         .route("/api/github/status", get(github_repos::github_status))
         .route("/api/github/repos", get(github_repos::github_repos))
         .route(

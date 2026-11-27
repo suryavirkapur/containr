@@ -54,8 +54,35 @@ fn default_branch_name() -> String {
     "main".to_string()
 }
 
-fn new_deploy_webhook_token() -> String {
+/// generates a new plaintext deploy webhook secret. only its hash may be stored
+pub fn new_deploy_webhook_token() -> String {
     Uuid::new_v4().simple().to_string()
+}
+
+/// storage format for deploy webhook token hashes
+pub const DEPLOY_WEBHOOK_HASH_PREFIX: &str = "sha256:";
+
+/// sha-256 hash of a deploy webhook secret, hex encoded with a version tag
+pub fn hash_deploy_webhook_token(secret: &str) -> String {
+    use sha2::{Digest, Sha256};
+    format!(
+        "{}{}",
+        DEPLOY_WEBHOOK_HASH_PREFIX,
+        hex::encode(Sha256::digest(secret.as_bytes()))
+    )
+}
+
+/// constant-time comparison for small digests without content short-circuiting
+pub fn deploy_webhook_hashes_equal(left: &str, right: &str) -> bool {
+    let left = left.as_bytes();
+    let right = right.as_bytes();
+    if left.len() != right.len() {
+        return false;
+    }
+    left.iter()
+        .zip(right)
+        .fold(0u8, |acc, (a, b)| acc | (a ^ b))
+        == 0
 }
 
 pub type App = Project;
@@ -75,7 +102,9 @@ impl Project {
             auto_deploy_enabled: true,
             auto_deploy_watch_paths: Vec::new(),
             auto_deploy_cleanup_stale_deployments: true,
-            deploy_webhook_token: Some(new_deploy_webhook_token()),
+            deploy_webhook_token: Some(hash_deploy_webhook_token(
+                &new_deploy_webhook_token(),
+            )),
             port: 8080,
             services: Vec::new(),
             rollout_strategy: RolloutStrategy::default(),
@@ -128,8 +157,8 @@ impl Project {
         format!("containr-{}", self.id)
     }
 
-    /// ensures a deploy webhook token exists and returns it
-    pub fn ensure_deploy_webhook_token(&mut self) -> &str {
+    /// ensures a deploy webhook token hash exists
+    pub fn ensure_deploy_webhook_token(&mut self) {
         if self
             .deploy_webhook_token
             .as_deref()
@@ -137,12 +166,17 @@ impl Project {
             .unwrap_or_default()
             .is_empty()
         {
-            self.deploy_webhook_token = Some(new_deploy_webhook_token());
+            self.deploy_webhook_token =
+                Some(hash_deploy_webhook_token(&new_deploy_webhook_token()));
         }
+    }
 
-        self.deploy_webhook_token
-            .as_deref()
-            .expect("deploy webhook token must exist")
+    /// rotates the deploy webhook secret, returning the plaintext once.
+    /// only the sha-256 hash is retained on the project.
+    pub fn rotate_deploy_webhook_token(&mut self) -> String {
+        let secret = new_deploy_webhook_token();
+        self.deploy_webhook_token = Some(hash_deploy_webhook_token(&secret));
+        secret
     }
 }
 
@@ -1139,6 +1173,123 @@ pub struct CloudflareSettings {
     pub tunnel_token: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+}
+
+/// normalizes a hostname or suffix used in cloudflare security policy.
+/// the result is lowercase, without a trailing dot, scheme or path.
+pub fn normalize_cloudflare_hostname(input: &str) -> Option<String> {
+    let host = input
+        .trim()
+        .trim_start_matches("https://")
+        .trim_start_matches("http://")
+        .split('/')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if host.is_empty()
+        || host.chars().any(char::is_whitespace)
+        || host.contains(':')
+    {
+        return None;
+    }
+    Some(host)
+}
+
+/// true when `hostname` is `suffix` itself or a subdomain of it
+pub fn cloudflare_hostname_matches(hostname: &str, suffix: &str) -> bool {
+    hostname == suffix
+        || hostname
+            .strip_suffix(suffix)
+            .is_some_and(|prefix| prefix.ends_with('.'))
+}
+
+/// an admin-managed grant allowing one owner's services to use a cloudflare
+/// domain or zone suffix
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CloudflareDomainGrant {
+    pub id: Uuid,
+    pub owner_id: Uuid,
+    /// lowercase domain or zone suffix; exact names and subdomains match
+    pub domain: String,
+    pub created_by: Option<Uuid>,
+    pub created_at: DateTime<Utc>,
+}
+
+impl CloudflareDomainGrant {
+    pub fn new(
+        owner_id: Uuid,
+        domain: String,
+        created_by: Option<Uuid>,
+    ) -> Self {
+        Self {
+            id: Uuid::new_v4(),
+            owner_id,
+            domain,
+            created_by,
+            created_at: Utc::now(),
+        }
+    }
+}
+
+/// an admin's exact-hostname approval to overwrite foreign dns records
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CloudflareTakeoverGrant {
+    pub id: Uuid,
+    pub hostname: String,
+    pub owner_id: Uuid,
+    pub created_by: Option<Uuid>,
+    pub created_at: DateTime<Utc>,
+}
+
+impl CloudflareTakeoverGrant {
+    pub fn new(
+        owner_id: Uuid,
+        hostname: String,
+        created_by: Option<Uuid>,
+    ) -> Self {
+        Self {
+            id: Uuid::new_v4(),
+            hostname,
+            owner_id,
+            created_by,
+            created_at: Utc::now(),
+        }
+    }
+}
+
+/// bookkeeping for a dns record containr created or adopted
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CloudflareDnsRecordOwnership {
+    pub hostname: String,
+    pub zone_id: String,
+    pub record_id: String,
+    pub service_id: Uuid,
+    pub owner_id: Uuid,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+impl CloudflareDnsRecordOwnership {
+    pub fn new(
+        hostname: String,
+        zone_id: String,
+        record_id: String,
+        service_id: Uuid,
+        owner_id: Uuid,
+    ) -> Self {
+        let now = Utc::now();
+        Self {
+            hostname,
+            zone_id,
+            record_id,
+            service_id,
+            owner_id,
+            created_at: now,
+            updated_at: now,
+        }
+    }
 }
 
 /// route configuration for the proxy

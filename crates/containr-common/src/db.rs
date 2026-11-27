@@ -23,10 +23,11 @@ use crate::managed_services::{
     QueueCredentials, QueueType, ServiceStatus, StorageBucket,
 };
 use crate::models::{
-    ApiToken, ApiTokenScope, App, Certificate, CloudflareSettings,
-    ContainerRegistry, ContainerService, Deployment, DeploymentChannel,
-    DeploymentStatus, GithubAppConfig, HttpRequestLog, Project,
-    ServiceDeployment, User,
+    cloudflare_hostname_matches, ApiToken, ApiTokenScope, App, Certificate,
+    CloudflareDnsRecordOwnership, CloudflareDomainGrant, CloudflareSettings,
+    CloudflareTakeoverGrant, ContainerRegistry, ContainerService, Deployment,
+    DeploymentChannel, DeploymentStatus, GithubAppConfig, HttpRequestLog,
+    Project, ServiceDeployment, User,
 };
 use crate::service_inventory::{
     summarize_app_service_runtime, ServiceInventoryItem, ServiceResourceKind,
@@ -450,6 +451,111 @@ impl Database {
         self.store.delete_cloudflare_settings()
     }
 
+    pub fn save_cloudflare_domain_grant(
+        &self,
+        grant: &CloudflareDomainGrant,
+    ) -> Result<()> {
+        self.store.save_cloudflare_domain_grant(grant)
+    }
+
+    pub fn list_cloudflare_domain_grants(
+        &self,
+    ) -> Result<Vec<CloudflareDomainGrant>> {
+        self.store.list_cloudflare_domain_grants(None)
+    }
+
+    pub fn list_cloudflare_domain_grants_by_owner(
+        &self,
+        owner_id: Uuid,
+    ) -> Result<Vec<CloudflareDomainGrant>> {
+        self.store.list_cloudflare_domain_grants(Some(owner_id))
+    }
+
+    pub fn delete_cloudflare_domain_grant(&self, id: Uuid) -> Result<bool> {
+        self.store.delete_cloudflare_domain_grant(id)
+    }
+
+    /// true when the owner has an exact or parent-domain grant for hostname
+    pub fn cloudflare_domain_allowed(
+        &self,
+        owner_id: Uuid,
+        hostname: &str,
+    ) -> Result<bool> {
+        let hostname = hostname.trim().trim_end_matches('.').to_lowercase();
+        Ok(self
+            .list_cloudflare_domain_grants_by_owner(owner_id)?
+            .iter()
+            .any(|grant| cloudflare_hostname_matches(&hostname, &grant.domain)))
+    }
+
+    pub fn save_cloudflare_takeover_grant(
+        &self,
+        grant: &CloudflareTakeoverGrant,
+    ) -> Result<()> {
+        self.store.save_cloudflare_takeover_grant(grant)
+    }
+
+    pub fn list_cloudflare_takeover_grants(
+        &self,
+    ) -> Result<Vec<CloudflareTakeoverGrant>> {
+        self.store.list_cloudflare_takeover_grants(None)
+    }
+
+    pub fn delete_cloudflare_takeover_grant(&self, id: Uuid) -> Result<bool> {
+        self.store.delete_cloudflare_takeover_grant(id)
+    }
+
+    pub fn cloudflare_takeover_allowed(
+        &self,
+        owner_id: Uuid,
+        hostname: &str,
+    ) -> Result<bool> {
+        self.store.cloudflare_takeover_allowed(owner_id, hostname)
+    }
+
+    /// removes the exact-hostname takeover approval after it was used
+    pub fn consume_cloudflare_takeover_grant(
+        &self,
+        owner_id: Uuid,
+        hostname: &str,
+    ) -> Result<()> {
+        self.store
+            .consume_cloudflare_takeover_grant(owner_id, hostname)
+    }
+
+    pub fn save_cloudflare_dns_record_ownership(
+        &self,
+        ownership: &CloudflareDnsRecordOwnership,
+    ) -> Result<()> {
+        self.store.save_cloudflare_dns_record_ownership(ownership)
+    }
+
+    pub fn list_cloudflare_dns_record_ownerships(
+        &self,
+        hostname: &str,
+    ) -> Result<Vec<CloudflareDnsRecordOwnership>> {
+        self.store.list_cloudflare_dns_record_ownerships(hostname)
+    }
+
+    pub fn cloudflare_dns_record_owned(
+        &self,
+        hostname: &str,
+        zone_id: &str,
+        record_id: &str,
+    ) -> Result<bool> {
+        self.store
+            .cloudflare_dns_record_owned(hostname, zone_id, record_id)
+    }
+
+    pub fn delete_cloudflare_dns_record_ownership(
+        &self,
+        hostname: &str,
+        record_id: &str,
+    ) -> Result<()> {
+        self.store
+            .delete_cloudflare_dns_record_ownership(hostname, record_id)
+    }
+
     pub fn list_service_inventory_by_owner(
         &self,
         owner_id: Uuid,
@@ -686,6 +792,7 @@ impl SqliteDatabase {
             MIGRATOR.run(&store.pool).await.map_err(Error::from)?;
             Ok(())
         })?;
+        store.migrate_deploy_webhook_token_hashes()?;
 
         Ok(store)
     }
@@ -731,6 +838,38 @@ impl SqliteDatabase {
             })?;
             runtime.block_on(future)
         }
+    }
+
+    /// one-way storage migration: deploy webhook secrets are bearer tokens,
+    /// so only their sha-256 hashes are kept. plaintext rows left by older
+    /// versions are converted before the api starts serving requests.
+    fn migrate_deploy_webhook_token_hashes(&self) -> Result<()> {
+        self.run(async {
+            let rows = sqlx::query(
+                "SELECT id, deploy_webhook_token FROM apps WHERE deploy_webhook_token NOT LIKE 'sha256:%'",
+            )
+            .fetch_all(&self.pool)
+            .await
+            .map_err(Error::from)?;
+            for row in rows {
+                let id: String = row.try_get("id").map_err(Error::from)?;
+                let token: String = row
+                    .try_get("deploy_webhook_token")
+                    .map_err(Error::from)?;
+                if token.trim().is_empty() {
+                    continue;
+                }
+                sqlx::query(
+                    "UPDATE apps SET deploy_webhook_token = ? WHERE id = ?",
+                )
+                .bind(crate::models::hash_deploy_webhook_token(&token))
+                .bind(id)
+                .execute(&self.pool)
+                .await
+                .map_err(Error::from)?;
+            }
+            Ok(())
+        })
     }
 
     fn flush(&self) -> Result<()> {
@@ -1902,6 +2041,268 @@ impl SqliteDatabase {
             Ok(())
         })
     }
+
+    fn save_cloudflare_domain_grant(
+        &self,
+        grant: &CloudflareDomainGrant,
+    ) -> Result<()> {
+        self.run(async {
+            sqlx::query(
+                r#"INSERT INTO cloudflare_domain_grants (id, owner_id, domain, created_by, created_at)
+                   VALUES (?, ?, ?, ?, ?)
+                   ON CONFLICT(id) DO UPDATE SET owner_id=excluded.owner_id, domain=excluded.domain, created_by=excluded.created_by"#,
+            )
+            .bind(grant.id.to_string())
+            .bind(grant.owner_id.to_string())
+            .bind(&grant.domain)
+            .bind(grant.created_by.map(|id| id.to_string()))
+            .bind(grant.created_at.to_rfc3339())
+            .execute(&self.pool)
+            .await
+            .map_err(Error::from)?;
+            Ok(())
+        })
+    }
+
+    fn list_cloudflare_domain_grants(
+        &self,
+        owner_id: Option<Uuid>,
+    ) -> Result<Vec<CloudflareDomainGrant>> {
+        self.run(async {
+            let rows = if let Some(owner_id) = owner_id {
+                sqlx::query(
+                    "SELECT * FROM cloudflare_domain_grants WHERE owner_id = ? ORDER BY domain ASC",
+                )
+                .bind(owner_id.to_string())
+                .fetch_all(&self.pool)
+                .await
+                .map_err(Error::from)?
+            } else {
+                sqlx::query(
+                    "SELECT * FROM cloudflare_domain_grants ORDER BY owner_id ASC, domain ASC",
+                )
+                .fetch_all(&self.pool)
+                .await
+                .map_err(Error::from)?
+            };
+            let mut grants = Vec::new();
+            for row in rows {
+                if let Some(grant) = row_to_cloudflare_domain_grant(Some(&row))?
+                {
+                    grants.push(grant);
+                }
+            }
+            Ok(grants)
+        })
+    }
+
+    fn delete_cloudflare_domain_grant(&self, id: Uuid) -> Result<bool> {
+        self.run(async {
+            let result = sqlx::query(
+                "DELETE FROM cloudflare_domain_grants WHERE id = ?",
+            )
+            .bind(id.to_string())
+            .execute(&self.pool)
+            .await
+            .map_err(Error::from)?;
+            Ok(result.rows_affected() > 0)
+        })
+    }
+
+    fn save_cloudflare_takeover_grant(
+        &self,
+        grant: &CloudflareTakeoverGrant,
+    ) -> Result<()> {
+        self.run(async {
+            sqlx::query(
+                r#"INSERT INTO cloudflare_takeover_grants (id, hostname, owner_id, created_by, created_at)
+                   VALUES (?, ?, ?, ?, ?)
+                   ON CONFLICT(id) DO UPDATE SET hostname=excluded.hostname, owner_id=excluded.owner_id, created_by=excluded.created_by"#,
+            )
+            .bind(grant.id.to_string())
+            .bind(&grant.hostname)
+            .bind(grant.owner_id.to_string())
+            .bind(grant.created_by.map(|id| id.to_string()))
+            .bind(grant.created_at.to_rfc3339())
+            .execute(&self.pool)
+            .await
+            .map_err(Error::from)?;
+            Ok(())
+        })
+    }
+
+    fn list_cloudflare_takeover_grants(
+        &self,
+        owner_id: Option<Uuid>,
+    ) -> Result<Vec<CloudflareTakeoverGrant>> {
+        self.run(async {
+            let rows = if let Some(owner_id) = owner_id {
+                sqlx::query(
+                    "SELECT * FROM cloudflare_takeover_grants WHERE owner_id = ? ORDER BY hostname ASC",
+                )
+                .bind(owner_id.to_string())
+                .fetch_all(&self.pool)
+                .await
+                .map_err(Error::from)?
+            } else {
+                sqlx::query(
+                    "SELECT * FROM cloudflare_takeover_grants ORDER BY owner_id ASC, hostname ASC",
+                )
+                .fetch_all(&self.pool)
+                .await
+                .map_err(Error::from)?
+            };
+            let mut grants = Vec::new();
+            for row in rows {
+                if let Some(grant) =
+                    row_to_cloudflare_takeover_grant(Some(&row))?
+                {
+                    grants.push(grant);
+                }
+            }
+            Ok(grants)
+        })
+    }
+
+    fn delete_cloudflare_takeover_grant(&self, id: Uuid) -> Result<bool> {
+        self.run(async {
+            let result = sqlx::query(
+                "DELETE FROM cloudflare_takeover_grants WHERE id = ?",
+            )
+            .bind(id.to_string())
+            .execute(&self.pool)
+            .await
+            .map_err(Error::from)?;
+            Ok(result.rows_affected() > 0)
+        })
+    }
+
+    fn cloudflare_takeover_allowed(
+        &self,
+        owner_id: Uuid,
+        hostname: &str,
+    ) -> Result<bool> {
+        self.run(async {
+            let hostname = hostname.trim().trim_end_matches('.').to_lowercase();
+            let row = sqlx::query(
+                "SELECT id FROM cloudflare_takeover_grants WHERE owner_id = ? AND hostname = ?",
+            )
+            .bind(owner_id.to_string())
+            .bind(hostname)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(Error::from)?;
+            Ok(row.is_some())
+        })
+    }
+
+    fn consume_cloudflare_takeover_grant(
+        &self,
+        owner_id: Uuid,
+        hostname: &str,
+    ) -> Result<()> {
+        self.run(async {
+            let hostname = hostname.trim().trim_end_matches('.').to_lowercase();
+            sqlx::query(
+                "DELETE FROM cloudflare_takeover_grants WHERE owner_id = ? AND hostname = ?",
+            )
+            .bind(owner_id.to_string())
+            .bind(hostname)
+            .execute(&self.pool)
+            .await
+            .map_err(Error::from)?;
+            Ok(())
+        })
+    }
+
+    fn save_cloudflare_dns_record_ownership(
+        &self,
+        ownership: &CloudflareDnsRecordOwnership,
+    ) -> Result<()> {
+        self.run(async {
+            sqlx::query(
+                r#"INSERT INTO cloudflare_dns_records (hostname, zone_id, record_id, service_id, owner_id, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(hostname, record_id) DO UPDATE SET zone_id=excluded.zone_id, service_id=excluded.service_id, owner_id=excluded.owner_id, updated_at=excluded.updated_at"#,
+            )
+            .bind(&ownership.hostname)
+            .bind(&ownership.zone_id)
+            .bind(&ownership.record_id)
+            .bind(ownership.service_id.to_string())
+            .bind(ownership.owner_id.to_string())
+            .bind(ownership.created_at.to_rfc3339())
+            .bind(ownership.updated_at.to_rfc3339())
+            .execute(&self.pool)
+            .await
+            .map_err(Error::from)?;
+            Ok(())
+        })
+    }
+
+    fn list_cloudflare_dns_record_ownerships(
+        &self,
+        hostname: &str,
+    ) -> Result<Vec<CloudflareDnsRecordOwnership>> {
+        self.run(async {
+            let hostname = hostname.trim().trim_end_matches('.').to_lowercase();
+            let rows = sqlx::query(
+                "SELECT * FROM cloudflare_dns_records WHERE hostname = ? ORDER BY created_at ASC",
+            )
+            .bind(hostname)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(Error::from)?;
+            let mut records = Vec::new();
+            for row in rows {
+                if let Some(record) =
+                    row_to_cloudflare_dns_record_ownership(Some(&row))?
+                {
+                    records.push(record);
+                }
+            }
+            Ok(records)
+        })
+    }
+
+    fn cloudflare_dns_record_owned(
+        &self,
+        hostname: &str,
+        zone_id: &str,
+        record_id: &str,
+    ) -> Result<bool> {
+        self.run(async {
+            let hostname = hostname.trim().trim_end_matches('.').to_lowercase();
+            let row = sqlx::query(
+                "SELECT hostname FROM cloudflare_dns_records WHERE hostname = ? AND zone_id = ? AND record_id = ?",
+            )
+            .bind(hostname)
+            .bind(zone_id)
+            .bind(record_id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(Error::from)?;
+            Ok(row.is_some())
+        })
+    }
+
+    fn delete_cloudflare_dns_record_ownership(
+        &self,
+        hostname: &str,
+        record_id: &str,
+    ) -> Result<()> {
+        self.run(async {
+            let hostname = hostname.trim().trim_end_matches('.').to_lowercase();
+            sqlx::query(
+                "DELETE FROM cloudflare_dns_records WHERE hostname = ? AND record_id = ?",
+            )
+            .bind(hostname)
+            .bind(record_id)
+            .execute(&self.pool)
+            .await
+            .map_err(Error::from)?;
+            Ok(())
+        })
+    }
 }
 
 fn row_to_cloudflare_settings(
@@ -1924,6 +2325,77 @@ fn row_to_cloudflare_settings(
         updated_at: DateTime::parse_from_rfc3339(&updated_at)
             .map_err(|e| Error::Internal(e.to_string()))?
             .with_timezone(&Utc),
+    }))
+}
+
+fn parse_uuid_column(row: &SqliteRow, column: &str) -> Result<Uuid> {
+    Uuid::parse_str(&row.try_get::<String, _>(column).map_err(Error::from)?)
+        .map_err(|e| Error::Internal(e.to_string()))
+}
+
+fn parse_time_column(row: &SqliteRow, column: &str) -> Result<DateTime<Utc>> {
+    let value: String = row.try_get(column).map_err(Error::from)?;
+    DateTime::parse_from_rfc3339(&value)
+        .map(|time| time.with_timezone(&Utc))
+        .map_err(|e| Error::Internal(e.to_string()))
+}
+
+fn row_to_cloudflare_domain_grant(
+    row: Option<&SqliteRow>,
+) -> Result<Option<CloudflareDomainGrant>> {
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let created_by: Option<String> =
+        row.try_get("created_by").map_err(Error::from)?;
+    Ok(Some(CloudflareDomainGrant {
+        id: parse_uuid_column(row, "id")?,
+        owner_id: parse_uuid_column(row, "owner_id")?,
+        domain: row.try_get("domain").map_err(Error::from)?,
+        created_by: created_by
+            .as_deref()
+            .map(Uuid::parse_str)
+            .transpose()
+            .map_err(|e| Error::Internal(e.to_string()))?,
+        created_at: parse_time_column(row, "created_at")?,
+    }))
+}
+
+fn row_to_cloudflare_takeover_grant(
+    row: Option<&SqliteRow>,
+) -> Result<Option<CloudflareTakeoverGrant>> {
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let created_by: Option<String> =
+        row.try_get("created_by").map_err(Error::from)?;
+    Ok(Some(CloudflareTakeoverGrant {
+        id: parse_uuid_column(row, "id")?,
+        hostname: row.try_get("hostname").map_err(Error::from)?,
+        owner_id: parse_uuid_column(row, "owner_id")?,
+        created_by: created_by
+            .as_deref()
+            .map(Uuid::parse_str)
+            .transpose()
+            .map_err(|e| Error::Internal(e.to_string()))?,
+        created_at: parse_time_column(row, "created_at")?,
+    }))
+}
+
+fn row_to_cloudflare_dns_record_ownership(
+    row: Option<&SqliteRow>,
+) -> Result<Option<CloudflareDnsRecordOwnership>> {
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    Ok(Some(CloudflareDnsRecordOwnership {
+        hostname: row.try_get("hostname").map_err(Error::from)?,
+        zone_id: row.try_get("zone_id").map_err(Error::from)?,
+        record_id: row.try_get("record_id").map_err(Error::from)?,
+        service_id: parse_uuid_column(row, "service_id")?,
+        owner_id: parse_uuid_column(row, "owner_id")?,
+        created_at: parse_time_column(row, "created_at")?,
+        updated_at: parse_time_column(row, "updated_at")?,
     }))
 }
 
@@ -2898,6 +3370,117 @@ mod tests {
         assert_eq!(
             loaded.services[0].cloudflare_domains,
             vec!["app.example.com".to_string()]
+        );
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn cloudflare_security_tables_enforce_suffixes_takeover_and_ownership() {
+        let (db, dir) = open_temp_db();
+        let app = seed_app(&db);
+        let owner = app.owner_id;
+        let grant = crate::models::CloudflareDomainGrant::new(
+            owner,
+            "example.com".to_string(),
+            None,
+        );
+        db.save_cloudflare_domain_grant(&grant).expect("save grant");
+
+        assert!(db
+            .cloudflare_domain_allowed(owner, "example.com")
+            .expect("apex"));
+        assert!(db
+            .cloudflare_domain_allowed(owner, "app.example.com")
+            .expect("subdomain"));
+        assert!(!db
+            .cloudflare_domain_allowed(owner, "badexample.com")
+            .expect("suffix confusion"));
+        assert!(!db
+            .cloudflare_domain_allowed(Uuid::new_v4(), "app.example.com")
+            .expect("other owner"));
+
+        let takeover = crate::models::CloudflareTakeoverGrant::new(
+            owner,
+            "app.example.com".to_string(),
+            None,
+        );
+        db.save_cloudflare_takeover_grant(&takeover)
+            .expect("save takeover");
+        assert!(db
+            .cloudflare_takeover_allowed(owner, "app.example.com")
+            .expect("takeover"));
+        assert!(!db
+            .cloudflare_takeover_allowed(owner, "other.example.com")
+            .expect("exact only"));
+        db.consume_cloudflare_takeover_grant(owner, "app.example.com")
+            .expect("consume");
+        assert!(!db
+            .cloudflare_takeover_allowed(owner, "app.example.com")
+            .expect("consumed"));
+
+        let ownership = crate::models::CloudflareDnsRecordOwnership::new(
+            "app.example.com".to_string(),
+            "zone-1".to_string(),
+            "record-1".to_string(),
+            app.services[0].id,
+            owner,
+        );
+        db.save_cloudflare_dns_record_ownership(&ownership)
+            .expect("save ownership");
+        assert!(db
+            .cloudflare_dns_record_owned(
+                "app.example.com",
+                "zone-1",
+                "record-1"
+            )
+            .expect("owned"));
+        assert!(!db
+            .cloudflare_dns_record_owned(
+                "app.example.com",
+                "zone-1",
+                "record-2"
+            )
+            .expect("wrong id"));
+        db.delete_cloudflare_dns_record_ownership(
+            "app.example.com",
+            "record-1",
+        )
+        .expect("delete ownership");
+        assert!(db
+            .list_cloudflare_dns_record_ownerships("app.example.com")
+            .expect("list ownership")
+            .is_empty());
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn deploy_webhook_tokens_are_hashed_and_rotate_off_database() {
+        let (db, dir) = open_temp_db();
+        let mut app = seed_app(&db);
+        assert!(app
+            .deploy_webhook_token
+            .as_deref()
+            .expect("stored hash")
+            .starts_with(crate::models::DEPLOY_WEBHOOK_HASH_PREFIX));
+
+        let secret = app.rotate_deploy_webhook_token();
+        let stored = app
+            .deploy_webhook_token
+            .as_deref()
+            .expect("rotated hash")
+            .to_string();
+        assert_ne!(stored, secret);
+        assert!(crate::models::deploy_webhook_hashes_equal(
+            &crate::models::hash_deploy_webhook_token(&secret),
+            &stored
+        ));
+        db.save_app(&app).expect("save rotated app");
+        let loaded = db.get_app(app.id).expect("load").expect("app");
+        assert_eq!(
+            loaded.deploy_webhook_token.as_deref(),
+            Some(stored.as_str())
         );
 
         let _ = std::fs::remove_dir_all(dir);
