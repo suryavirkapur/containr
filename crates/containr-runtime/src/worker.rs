@@ -1281,6 +1281,15 @@ impl DeploymentWorker {
                 })?;
         // a github token may only be attached when cloning from github
         let github_host = validated.is_github_host();
+        let pinned =
+            containr_common::git_url::resolve_and_pin_git_host(&validated)
+                .await
+                .map_err(|reason| {
+                    anyhow::anyhow!(
+                        "repository host failed egress policy: {}",
+                        reason
+                    )
+                })?;
         let source_url = validated.url;
 
         info!(
@@ -1297,7 +1306,7 @@ impl DeploymentWorker {
             }
             _ => None,
         };
-        let git = Git::new(token);
+        let git = Git::new(token, Some(pinned));
         let path = repo_path.to_string_lossy().to_string();
         git.run_transport(
             None,
@@ -1428,11 +1437,15 @@ fn looks_like_commit_sha(value: &str) -> bool {
 /// list or the cloned repo's remote url.
 struct Git {
     token: Option<String>,
+    pinned: Option<containr_common::git_url::PinnedGitHost>,
 }
 
 impl Git {
-    fn new(token: Option<String>) -> Self {
-        Self { token }
+    fn new(
+        token: Option<String>,
+        pinned: Option<containr_common::git_url::PinnedGitHost>,
+    ) -> Self {
+        Self { token, pinned }
     }
 
     async fn run(
@@ -1471,10 +1484,20 @@ impl Git {
                     "protocol.https.allow=always",
                     "-c",
                     "core.hooksPath=/dev/null",
+                    "-c",
+                    "http.followRedirects=false",
                 ])
                 // urls are validated https; this keeps git from applying
                 // user-controlled protocol decisions at all
                 .env("GIT_PROTOCOL_FROM_USER", "0");
+        }
+        if transport {
+            if let Some(pinned) = &self.pinned {
+                command.arg("-c").arg(format!(
+                    "http.curloptResolve={}",
+                    pinned.curl_resolve_entry()
+                ));
+            }
         }
         if let Some(dir) = dir {
             command.arg("-C").arg(dir);
@@ -1708,7 +1731,7 @@ mod tests {
     async fn git_clone_checks_out_the_requested_commit() {
         let root = tempfile::tempdir().expect("tempdir");
         let origin = root.path().join("origin");
-        let git = Git::new(None);
+        let git = Git::new(None, None);
         let run = |dir: &Path, args: &[&str]| {
             let status = std::process::Command::new("git")
                 .arg("-C")

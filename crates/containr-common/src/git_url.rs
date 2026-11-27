@@ -137,6 +137,96 @@ fn ipv6_blocked(ip: std::net::Ipv6Addr) -> bool {
         || (segments[0] & 0xffc0) == 0xfe80
         // documentation 2001:db8::/32
         || (segments[0] == 0x2001 && segments[1] == 0x0db8)
+        // discard-only 100::/64
+        || (segments[0] == 0x0100 && segments[1] == 0 && segments[2] == 0
+            && segments[3] == 0)
+        // benchmarking 2001:2::/48
+        || (segments[0] == 0x2001 && segments[1] == 0x0002
+            && (segments[2] & 0xff00) == 0)
+        // transition mechanisms can conceal non-public embedded ipv4 space;
+        // public git forges do not need them
+        || segments[0] == 0x2002
+        || (segments[0] == 0x0064 && segments[1] == 0xff9b)
+        || (segments[0] == 0x2001 && segments[1] == 0)
+}
+
+/// a hostname resolution validated and pinned for one clone operation
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PinnedGitHost {
+    /// host exactly as curl sees it, lowercase without brackets
+    pub host: String,
+    pub port: u16,
+    pub ip: std::net::IpAddr,
+}
+
+impl PinnedGitHost {
+    /// libcurl CURLOPT_RESOLVE entry used by git's http.curloptResolve
+    pub fn curl_resolve_entry(&self) -> String {
+        let ip = match self.ip {
+            std::net::IpAddr::V4(ip) => ip.to_string(),
+            std::net::IpAddr::V6(ip) => format!("[{}]", ip),
+        };
+        format!("{}:{}:{}", self.host, self.port, ip)
+    }
+}
+
+/// whether an address is forbidden as a git clone destination
+pub fn ip_blocked(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(ip) => ipv4_blocked(ip),
+        std::net::IpAddr::V6(ip) => ipv6_blocked(ip),
+    }
+}
+
+/// resolves a validated repository host, rejects every non-public answer
+/// (including round-robin mixtures), and selects one address for curl to
+/// use without a second DNS resolution.
+pub async fn resolve_and_pin_git_host(
+    source: &GitSourceUrl,
+) -> Result<PinnedGitHost, String> {
+    let parsed = url::Url::parse(&source.url)
+        .map_err(|_| "repository url is not a valid url".to_string())?;
+    let port = parsed.port_or_known_default().unwrap_or(443);
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| "repository url has no host".to_string())?
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        if ip_blocked(ip) {
+            return Err(
+                "repository url resolves to a non-public address".to_string()
+            );
+        }
+        return Ok(PinnedGitHost { host, port, ip });
+    }
+
+    let resolved = tokio::net::lookup_host((host.as_str(), port))
+        .await
+        .map_err(|error| {
+            format!("failed to resolve repository host: {}", error)
+        })?;
+    let mut ips = Vec::new();
+    for address in resolved {
+        let ip = address.ip();
+        if !ips.contains(&ip) {
+            ips.push(ip);
+        }
+    }
+    if ips.is_empty() {
+        return Err(
+            "repository host did not resolve to any address".to_string()
+        );
+    }
+    if let Some(ip) = ips.iter().find(|ip| ip_blocked(**ip)) {
+        return Err(format!(
+            "repository host resolves to non-public address {}",
+            ip
+        ));
+    }
+    let ip = ips[0];
+    Ok(PinnedGitHost { host, port, ip })
 }
 
 /// whether `input` is a bare hostname without a scheme, which parses as
@@ -255,6 +345,46 @@ mod tests {
 
     fn ip_blocked_host(host: &str) -> bool {
         validate_git_source_url(&format!("https://{}/repo", host)).is_err()
+    }
+
+    #[test]
+    fn ip_classifier_rejects_special_ipv4_and_ipv6_space() {
+        use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+        for ip in [
+            IpAddr::V4(Ipv4Addr::new(0, 0, 0, 0)),
+            IpAddr::V4(Ipv4Addr::new(100, 64, 0, 1)),
+            IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254)),
+            IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)),
+            IpAddr::V4(Ipv4Addr::new(240, 0, 0, 1)),
+            "::1".parse::<IpAddr>().expect("v6"),
+            "::ffff:10.0.0.1".parse::<IpAddr>().expect("mapped"),
+            "fc00::1".parse::<IpAddr>().expect("ula"),
+            "fe80::1".parse::<IpAddr>().expect("link local"),
+            "100::1".parse::<IpAddr>().expect("discard"),
+            "2002:0a00::1".parse::<IpAddr>().expect("6to4"),
+        ] {
+            assert!(ip_blocked(ip), "expected {} blocked", ip);
+        }
+        assert!(!ip_blocked(IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8))));
+        assert!(!ip_blocked(
+            "2606:4700:4700::1111"
+                .parse::<Ipv6Addr>()
+                .expect("public")
+                .into()
+        ));
+    }
+
+    #[test]
+    fn curl_resolve_entries_pin_host_port_and_ip() {
+        let pinned = PinnedGitHost {
+            host: "git.example.com".to_string(),
+            port: 443,
+            ip: "2001:4860:4860::8888".parse().expect("ip"),
+        };
+        assert_eq!(
+            pinned.curl_resolve_entry(),
+            "git.example.com:443:[2001:4860:4860::8888]"
+        );
     }
 
     #[test]
