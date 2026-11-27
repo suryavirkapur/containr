@@ -7,6 +7,7 @@ export type ServiceSettings = components["schemas"]["ServiceSettingsResponse"];
 export type HttpRequestLog = components["schemas"]["HttpRequestLogResponse"];
 export type ServiceCertificate = components["schemas"]["CertificateResponse"];
 export type ServiceCertificateReissue = components["schemas"]["ReissueResponse"];
+export type RotateDeployWebhook = components["schemas"]["RotateDeployWebhookResponse"];
 export type ServiceAction = "start" | "stop" | "restart";
 
 export type CreateServiceBody =
@@ -164,6 +165,16 @@ export const triggerServiceDeployment = async (
 	});
 	if (error) throw error;
 	if (!data) throw new Error("missing deployment response");
+	return data;
+};
+
+
+export const rotateServiceDeployWebhook = async (id: string): Promise<RotateDeployWebhook> => {
+	const { data, error } = await api.POST("/api/services/{id}/deploy-webhook-token/rotate", {
+		params: { path: { id } },
+	});
+	if (error) throw error;
+	if (!data) throw new Error("missing webhook rotation response");
 	return data;
 };
 

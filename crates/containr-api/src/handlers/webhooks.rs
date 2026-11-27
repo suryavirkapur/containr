@@ -17,7 +17,10 @@ use crate::handlers::deployments::{
 };
 use crate::security::decrypt_value;
 use crate::state::AppState;
-use containr_common::models::{DeploymentChannel, RolloutStrategy};
+use containr_common::models::{
+    deploy_webhook_hashes_equal, hash_deploy_webhook_token, DeploymentChannel,
+    RolloutStrategy,
+};
 
 /// webhook response
 #[derive(Debug, Serialize)]
@@ -204,7 +207,7 @@ pub async fn deploy_webhook(
                 }),
             )
         })?;
-    let mut app = state
+    let app = state
         .db
         .get_app(service.app_id)
         .map_err(internal_error)?
@@ -217,18 +220,21 @@ pub async fn deploy_webhook(
             )
         })?;
 
-    let token_missing = app
+    let Some(stored_hash) = app
         .deploy_webhook_token
         .as_deref()
         .map(str::trim)
-        .unwrap_or_default()
-        .is_empty();
-    let expected_token = app.ensure_deploy_webhook_token().to_string();
-    if token_missing {
-        state.db.save_app(&app).map_err(internal_error)?;
-    }
-
-    if !constant_time_eq(query.token.as_bytes(), expected_token.as_bytes()) {
+        .filter(|value| !value.is_empty())
+    else {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(ErrorResponse {
+                error: "invalid deploy webhook token".to_string(),
+            }),
+        ));
+    };
+    let presented_hash = hash_deploy_webhook_token(&query.token);
+    if !deploy_webhook_hashes_equal(&presented_hash, stored_hash) {
         return Err((
             StatusCode::UNAUTHORIZED,
             Json(ErrorResponse {
@@ -303,14 +309,6 @@ async fn collect_webhook_secrets(
     }
 
     Ok(secrets)
-}
-
-/// compares two byte strings without short-circuiting on content
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
 /// finds an app by repository url and branch
@@ -408,7 +406,7 @@ mod tests {
     use tokio::sync::{mpsc, RwLock};
     use uuid::Uuid;
 
-    use super::{constant_time_eq, github_webhook};
+    use super::github_webhook;
     use crate::security::encrypt_value;
     use crate::state::AppState;
     use containr_common::models::{App, GithubAppConfigBuilder, User};
@@ -509,10 +507,16 @@ mod tests {
     }
 
     #[test]
-    fn constant_time_eq_matches_only_equal_input() {
-        assert!(constant_time_eq(b"token", b"token"));
-        assert!(!constant_time_eq(b"token", b"tokem"));
-        assert!(!constant_time_eq(b"token", b"token2"));
+    fn deploy_webhook_hash_comparison_matches_only_equal_input() {
+        use containr_common::models::{
+            deploy_webhook_hashes_equal, hash_deploy_webhook_token,
+        };
+        let hash = hash_deploy_webhook_token("token");
+        assert!(deploy_webhook_hashes_equal(&hash, &hash));
+        assert!(!deploy_webhook_hashes_equal(
+            &hash,
+            &hash_deploy_webhook_token("tokem")
+        ));
     }
 
     struct TestFixture {

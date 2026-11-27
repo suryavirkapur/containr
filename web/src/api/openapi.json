@@ -396,6 +396,16 @@
                 }
               }
             }
+          },
+          "429": {
+            "description": "too many login attempts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         }
       }
@@ -983,6 +993,354 @@
           },
           "403": {
             "description": "forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/cloudflare/domain-grants": {
+      "get": {
+        "tags": [
+          "settings"
+        ],
+        "summary": "list admin-managed cloudflare domain grants",
+        "operationId": "list_cloudflare_domain_grants",
+        "responses": {
+          "200": {
+            "description": "domain grants",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CloudflareDomainGrantResponse"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "settings"
+        ],
+        "summary": "allow one owner's services to use a cloudflare domain or zone suffix",
+        "operationId": "create_cloudflare_domain_grant",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateCloudflareDomainGrantRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "domain grant created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CloudflareDomainGrantResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/cloudflare/domain-grants/{id}": {
+      "delete": {
+        "tags": [
+          "settings"
+        ],
+        "summary": "revoke a domain grant",
+        "operationId": "delete_cloudflare_domain_grant",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "grant id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "domain grant deleted"
+          },
+          "401": {
+            "description": "unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/cloudflare/takeover-grants": {
+      "get": {
+        "tags": [
+          "settings"
+        ],
+        "summary": "list exact-hostname dns takeover approvals",
+        "operationId": "list_cloudflare_takeover_grants",
+        "responses": {
+          "200": {
+            "description": "takeover grants",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CloudflareTakeoverGrantResponse"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "settings"
+        ],
+        "summary": "approve overwriting foreign dns records at one exact hostname once",
+        "operationId": "create_cloudflare_takeover_grant",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateCloudflareTakeoverGrantRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "takeover approved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CloudflareTakeoverGrantResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/cloudflare/takeover-grants/{id}": {
+      "delete": {
+        "tags": [
+          "settings"
+        ],
+        "summary": "revoke an exact-hostname dns takeover approval",
+        "operationId": "delete_cloudflare_takeover_grant",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "takeover grant id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "takeover grant deleted"
+          },
+          "401": {
+            "description": "unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "not found",
             "content": {
               "application/json": {
                 "schema": {
@@ -2835,6 +3193,73 @@
           },
           "503": {
             "description": "service unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/services/{id}/deploy-webhook-token/rotate": {
+      "post": {
+        "tags": [
+          "services"
+        ],
+        "operationId": "rotate_deploy_webhook_token",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "service id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "new deploy webhook secret, shown once",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RotateDeployWebhookResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "read-only token or wrong owner",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "service not found",
             "content": {
               "application/json": {
                 "schema": {
@@ -5244,6 +5669,37 @@
           }
         }
       },
+      "CloudflareDomainGrantResponse": {
+        "type": "object",
+        "description": "cloudflare domain grant as administered by an admin",
+        "required": [
+          "id",
+          "owner_id",
+          "domain",
+          "created_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string"
+          },
+          "domain": {
+            "type": "string",
+            "description": "domain or zone suffix; exact names and subdomains are allowed"
+          },
+          "id": {
+            "type": "string"
+          },
+          "owner_email": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "owner_id": {
+            "type": "string"
+          }
+        }
+      },
       "CloudflareDomainResponse": {
         "type": "object",
         "description": "how a cloudflare domain is doing after the last sync",
@@ -5343,6 +5799,36 @@
               "$ref": "#/components/schemas/CloudflareZoneResponse"
             },
             "description": "zones the account can manage, cached from the last sync"
+          }
+        }
+      },
+      "CloudflareTakeoverGrantResponse": {
+        "type": "object",
+        "description": "exact-hostname dns takeover approval",
+        "required": [
+          "id",
+          "owner_id",
+          "hostname",
+          "created_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string"
+          },
+          "hostname": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "owner_email": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "owner_id": {
+            "type": "string"
           }
         }
       },
@@ -5546,6 +6032,40 @@
           "name": {
             "type": "string",
             "description": "bucket name"
+          }
+        }
+      },
+      "CreateCloudflareDomainGrantRequest": {
+        "type": "object",
+        "required": [
+          "owner_id",
+          "domain"
+        ],
+        "properties": {
+          "domain": {
+            "type": "string",
+            "description": "domain or zone suffix, for example example.com or app.example.com"
+          },
+          "owner_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "CreateCloudflareTakeoverGrantRequest": {
+        "type": "object",
+        "required": [
+          "owner_id",
+          "hostname"
+        ],
+        "properties": {
+          "hostname": {
+            "type": "string",
+            "description": "exact hostname whose pre-existing dns records may be overwritten once"
+          },
+          "owner_id": {
+            "type": "string",
+            "format": "uuid"
           }
         }
       },
@@ -6898,6 +7418,22 @@
             "format": "int64",
             "description": "wait up to this many seconds for the deployment to finish before\nresponding (max 600); the response then shows the final status",
             "minimum": 0
+          }
+        }
+      },
+      "RotateDeployWebhookResponse": {
+        "type": "object",
+        "description": "newly rotated deploy webhook secret; shown only in this response",
+        "required": [
+          "webhook_token",
+          "webhook_path"
+        ],
+        "properties": {
+          "webhook_path": {
+            "type": "string"
+          },
+          "webhook_token": {
+            "type": "string"
           }
         }
       },

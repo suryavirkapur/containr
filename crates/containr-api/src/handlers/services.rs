@@ -17,9 +17,9 @@ use crate::domain::services::{
     CreateServiceRequest, DockerfileDeployRequest, HttpRequestLogResponse,
     HttpRequestLogsQuery, InventoryServiceResponse, ListServicesQuery,
     MoveServiceRequest, RevealEnvVarRequest, RevealEnvVarResponse,
-    ServiceAction, ServiceLogsQuery, ServiceLogsResponse,
-    ServiceMetricsResponse, ServiceSettingsResponse, ServiceSvc,
-    ServiceUpdatePreview, UpdateServiceRequest,
+    RotateDeployWebhookResponse, ServiceAction, ServiceLogsQuery,
+    ServiceLogsResponse, ServiceMetricsResponse, ServiceSettingsResponse,
+    ServiceSvc, ServiceUpdatePreview, UpdateServiceRequest,
 };
 use crate::handlers::api_tokens::{deployment_channel, RequestScope};
 use crate::handlers::auth::ErrorResponse;
@@ -202,6 +202,31 @@ pub async fn get_service_settings(
         .get_service_settings(user_id, id)
         .await?;
     Ok(Json(settings))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/services/{id}/deploy-webhook-token/rotate",
+    tag = "services",
+    params(("id" = Uuid, Path, description = "service id")),
+    security(("bearer" = [])),
+    responses(
+        (status = 200, description = "new deploy webhook secret, shown once", body = RotateDeployWebhookResponse),
+        (status = 401, description = "unauthorized", body = ErrorResponse),
+        (status = 403, description = "read-only token or wrong owner", body = ErrorResponse),
+        (status = 404, description = "service not found", body = ErrorResponse)
+    )
+)]
+pub async fn rotate_deploy_webhook_token(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Result<Json<RotateDeployWebhookResponse>, (StatusCode, Json<ErrorResponse>)>
+{
+    let user_id = get_user_id(&state, &headers).await?;
+    let rotated =
+        ServiceSvc::new(state).rotate_deploy_webhook_token(user_id, id)?;
+    Ok(Json(rotated))
 }
 
 #[utoipa::path(

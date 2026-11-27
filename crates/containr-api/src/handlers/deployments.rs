@@ -143,6 +143,7 @@ pub(crate) async fn create_and_queue_deployment(
 
 /// queues a deployment that builds only `service_id` from a local source
 /// directory (uploaded archive or inline dockerfile)
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn create_and_queue_local_build_deployment(
     state: &AppState,
     owner_id: Uuid,

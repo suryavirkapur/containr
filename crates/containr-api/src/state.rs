@@ -45,6 +45,7 @@ pub struct AppState {
 
 impl AppState {
     /// creates a new app state
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         config: Arc<RwLock<Config>>,
         config_path: PathBuf,

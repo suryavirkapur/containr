@@ -254,6 +254,76 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/cloudflare/domain-grants": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** list admin-managed cloudflare domain grants */
+        get: operations["list_cloudflare_domain_grants"];
+        put?: never;
+        /** allow one owner's services to use a cloudflare domain or zone suffix */
+        post: operations["create_cloudflare_domain_grant"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/cloudflare/domain-grants/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** revoke a domain grant */
+        delete: operations["delete_cloudflare_domain_grant"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/cloudflare/takeover-grants": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** list exact-hostname dns takeover approvals */
+        get: operations["list_cloudflare_takeover_grants"];
+        put?: never;
+        /** approve overwriting foreign dns records at one exact hostname once */
+        post: operations["create_cloudflare_takeover_grant"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/cloudflare/takeover-grants/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** revoke an exact-hostname dns takeover approval */
+        delete: operations["delete_cloudflare_takeover_grant"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/cloudflare/zones": {
         parameters: {
             query?: never;
@@ -679,6 +749,22 @@ export interface paths {
         put?: never;
         /** Trigger certificate reissue for a service */
         post: operations["reissue_certificate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/services/{id}/deploy-webhook-token/rotate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["rotate_deploy_webhook_token"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1220,6 +1306,15 @@ export interface components {
             /** Format: int64 */
             reclaimed_bytes: number;
         };
+        /** @description cloudflare domain grant as administered by an admin */
+        CloudflareDomainGrantResponse: {
+            created_at: string;
+            /** @description domain or zone suffix; exact names and subdomains are allowed */
+            domain: string;
+            id: string;
+            owner_email?: string | null;
+            owner_id: string;
+        };
         /** @description how a cloudflare domain is doing after the last sync */
         CloudflareDomainResponse: {
             /** @description whether the proxied cname exists on cloudflare */
@@ -1251,6 +1346,14 @@ export interface components {
             tunnel_name?: string | null;
             /** @description zones the account can manage, cached from the last sync */
             zones: components["schemas"]["CloudflareZoneResponse"][];
+        };
+        /** @description exact-hostname dns takeover approval */
+        CloudflareTakeoverGrantResponse: {
+            created_at: string;
+            hostname: string;
+            id: string;
+            owner_email?: string | null;
+            owner_id: string;
         };
         /** @description a dns zone the connected account can manage */
         CloudflareZoneResponse: {
@@ -1315,6 +1418,18 @@ export interface components {
         CreateBucketRequest: {
             /** @description bucket name */
             name: string;
+        };
+        CreateCloudflareDomainGrantRequest: {
+            /** @description domain or zone suffix, for example example.com or app.example.com */
+            domain: string;
+            /** Format: uuid */
+            owner_id: string;
+        };
+        CreateCloudflareTakeoverGrantRequest: {
+            /** @description exact hostname whose pre-existing dns records may be overwritten once */
+            hostname: string;
+            /** Format: uuid */
+            owner_id: string;
         };
         /** @description registry credentials to save */
         CreateRegistryRequest: {
@@ -1734,6 +1849,11 @@ export interface components {
              *     responding (max 600); the response then shows the final status
              */
             timeout_secs?: number | null;
+        };
+        /** @description newly rotated deploy webhook secret; shown only in this response */
+        RotateDeployWebhookResponse: {
+            webhook_path: string;
+            webhook_token: string;
         };
         ServiceContainerMetrics: {
             /** Format: int64 */
@@ -2408,6 +2528,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+            /** @description too many login attempts */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
         };
     };
     me: {
@@ -2878,6 +3007,280 @@ export interface operations {
             };
             /** @description forbidden */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    list_cloudflare_domain_grants: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description domain grants */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloudflareDomainGrantResponse"][];
+                };
+            };
+            /** @description unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    create_cloudflare_domain_grant: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateCloudflareDomainGrantRequest"];
+            };
+        };
+        responses: {
+            /** @description domain grant created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloudflareDomainGrantResponse"];
+                };
+            };
+            /** @description invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    delete_cloudflare_domain_grant: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description grant id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description domain grant deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    list_cloudflare_takeover_grants: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description takeover grants */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloudflareTakeoverGrantResponse"][];
+                };
+            };
+            /** @description unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    create_cloudflare_takeover_grant: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateCloudflareTakeoverGrantRequest"];
+            };
+        };
+        responses: {
+            /** @description takeover approved */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloudflareTakeoverGrantResponse"];
+                };
+            };
+            /** @description invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    delete_cloudflare_takeover_grant: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description takeover grant id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description takeover grant deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description not found */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4225,6 +4628,56 @@ export interface operations {
             };
             /** @description service unavailable */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    rotate_deploy_webhook_token: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description service id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description new deploy webhook secret, shown once */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RotateDeployWebhookResponse"];
+                };
+            };
+            /** @description unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description read-only token or wrong owner */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description service not found */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
