@@ -525,6 +525,11 @@ impl ManagedDatabase {
         self.pitr_root_path().join("basebackups")
     }
 
+    /// returns the host file used for the valkey password configuration
+    pub fn valkey_config_path(&self) -> PathBuf {
+        self.root_path().join("valkey.conf")
+    }
+
     /// returns the host directory used for pgdog config files
     pub fn proxy_config_path(&self) -> PathBuf {
         self.root_path().join("pgdog")

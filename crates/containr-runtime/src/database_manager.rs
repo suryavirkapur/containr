@@ -7,6 +7,7 @@ mod pitr;
 
 use std::collections::HashMap;
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -124,6 +125,20 @@ impl DatabaseManager {
         }];
 
         let mut cmd = Self::build_start_command(db);
+        if matches!(db.db_type, DatabaseType::Valkey) {
+            let config_path = db.valkey_config_path();
+            Self::write_secret_file(
+                &config_path,
+                &format!("requirepass {}\n", db.credentials.password),
+            )?;
+            mounts.push(Mount {
+                target: Some("/usr/local/etc/valkey/valkey.conf".to_string()),
+                source: Some(config_path.to_string_lossy().to_string()),
+                typ: Some(MountType::BIND),
+                read_only: Some(true),
+                ..Default::default()
+            });
+        }
         if matches!(db.db_type, DatabaseType::Postgresql) && db.pitr_enabled {
             self.prepare_postgres_pitr_dirs(db)?;
             mounts.push(Mount {
@@ -383,6 +398,23 @@ impl DatabaseManager {
         }
     }
 
+    fn write_secret_file(path: &Path, contents: &str) -> Result<()> {
+        fs::write(path, contents).map_err(|e| {
+            ClientError::Operation(format!(
+                "failed to write service config: {}",
+                e
+            ))
+        })?;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).map_err(
+            |e| {
+                ClientError::Operation(format!(
+                    "failed to secure service config: {}",
+                    e
+                ))
+            },
+        )
+    }
+
     async fn start_proxy_frontend(&self, db: &ManagedDatabase) -> Result<()> {
         if !db.proxy_enabled {
             return Ok(());
@@ -403,20 +435,14 @@ impl DatabaseManager {
 
         let config_dir = db.proxy_config_path();
         Self::ensure_host_dir(&config_dir)?;
-        fs::write(config_dir.join("pgdog.toml"), Self::render_pgdog_config(db))
-            .map_err(|e| {
-                ClientError::Operation(format!(
-                    "failed to write pgdog config: {}",
-                    e
-                ))
-            })?;
-        fs::write(config_dir.join("users.toml"), Self::render_pgdog_users(db))
-            .map_err(|e| {
-                ClientError::Operation(format!(
-                    "failed to write pgdog users config: {}",
-                    e
-                ))
-            })?;
+        Self::write_secret_file(
+            &config_dir.join("pgdog.toml"),
+            &Self::render_pgdog_config(db),
+        )?;
+        Self::write_secret_file(
+            &config_dir.join("users.toml"),
+            &Self::render_pgdog_users(db),
+        )?;
 
         let mut labels = HashMap::new();
         labels.insert(
@@ -613,7 +639,8 @@ impl DatabaseManager {
                 db.credentials.username, db.credentials.password
             ),
             DatabaseType::Valkey => {
-                format!("valkey-cli -a {} ping", db.credentials.password)
+                "valkey-cli -a \"$VALKEY_PASSWORD\" --no-auth-warning ping"
+                    .to_string()
             }
             DatabaseType::Qdrant => String::new(),
         }
@@ -623,8 +650,7 @@ impl DatabaseManager {
         match db.db_type {
             DatabaseType::Valkey => Some(vec![
                 "valkey-server".to_string(),
-                "--requirepass".to_string(),
-                db.credentials.password.clone(),
+                "/usr/local/etc/valkey/valkey.conf".to_string(),
             ]),
             _ => None,
         }
@@ -983,8 +1009,7 @@ mod tests {
             DatabaseManager::build_start_command(&db),
             Some(vec![
                 "valkey-server".to_string(),
-                "--requirepass".to_string(),
-                db.credentials.password.clone(),
+                "/usr/local/etc/valkey/valkey.conf".to_string(),
             ])
         );
     }
