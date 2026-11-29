@@ -414,6 +414,13 @@ impl Database {
         self.store.list_storage_buckets_by_owner(owner_id)
     }
 
+    pub fn get_storage_bucket_by_name(
+        &self,
+        name: &str,
+    ) -> Result<Option<StorageBucket>> {
+        self.store.get_storage_bucket_by_name(name)
+    }
+
     pub fn delete_storage_bucket(&self, id: Uuid) -> Result<bool> {
         self.store.delete_storage_bucket(id)
     }
@@ -1919,6 +1926,21 @@ impl SqliteDatabase {
                 }
             }
             Ok(bs)
+        })
+    }
+
+    fn get_storage_bucket_by_name(
+        &self,
+        name: &str,
+    ) -> Result<Option<StorageBucket>> {
+        self.run(async {
+            let row =
+                sqlx::query("SELECT * FROM storage_buckets WHERE name = ?")
+                    .bind(name)
+                    .fetch_optional(&self.pool)
+                    .await
+                    .map_err(Error::from)?;
+            row_to_storage_bucket(row.as_ref())
         })
     }
 
