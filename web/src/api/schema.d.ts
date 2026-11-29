@@ -1696,6 +1696,8 @@ export interface components {
             domains: string[];
             /** Format: int32 */
             external_port?: number | null;
+            /** @description whether the external host port is reachable from other machines */
+            external_port_public: boolean;
             group_id?: string | null;
             http_only_domains: string[];
             id: string;
@@ -1720,6 +1722,8 @@ export interface components {
             proxy_enabled: boolean;
             /** Format: int32 */
             proxy_external_port?: number | null;
+            /** @description whether the proxy host port is reachable from other machines */
+            proxy_external_port_public: boolean;
             /** Format: int32 */
             proxy_port?: number | null;
             public_http: boolean;
@@ -1747,6 +1751,20 @@ export interface components {
             /** @description user password */
             password: string;
         };
+        /**
+         * @description direct host-port exposure settings for managed databases and queues.
+         *     port fields use tri-state semantics: absent keeps the current port, null
+         *     unpublishes it, and a number publishes that host port. newly published
+         *     ports are loopback-only unless the matching public flag is set to true.
+         */
+        ManagedNetworkingRequest: {
+            /** Format: int32 */
+            external_port?: number | null;
+            external_port_public?: boolean | null;
+            /** Format: int32 */
+            proxy_external_port?: number | null;
+            proxy_external_port_public?: boolean | null;
+        };
         MoveServiceRequest: {
             /** @description target project (app) id; null moves the service out of any project */
             group_id?: string | null;
@@ -1758,6 +1776,8 @@ export interface components {
             host_port: number;
             /** @description "tcp" (default) or "udp" */
             protocol?: string | null;
+            /** @description publish on all host interfaces. omitted/false means loopback-only. */
+            public?: boolean | null;
         };
         PortMappingResponse: {
             /** Format: int32 */
@@ -1766,6 +1786,8 @@ export interface components {
             host_port: number;
             /** @description "tcp" or "udp" */
             protocol: string;
+            /** @description true when reachable from other machines; false is loopback-only */
+            public: boolean;
         };
         /** @description project summary */
         ProjectResponse: {
@@ -2144,6 +2166,7 @@ export interface components {
             branch?: string | null;
             env_vars?: components["schemas"]["EnvVarRequest"][] | null;
             github_url?: string | null;
+            networking?: components["schemas"]["ManagedNetworkingRequest"] | null;
             rollout_strategy?: string | null;
             service?: components["schemas"]["ServiceRequest"] | null;
         };

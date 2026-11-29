@@ -238,6 +238,8 @@ export type PortMapping = {
 	host_port: number;
 	container_port: number;
 	protocol?: "tcp" | "udp";
+	/** publish on all host interfaces; omitted/false is loopback-only */
+	public?: boolean;
 };
 
 export type ServiceInput = {

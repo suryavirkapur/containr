@@ -6882,6 +6882,8 @@
           "name",
           "status",
           "network_name",
+          "external_port_public",
+          "proxy_external_port_public",
           "domains",
           "http_only_domains",
           "cloudflare_domains",
@@ -6949,6 +6951,10 @@
             ],
             "format": "int32",
             "minimum": 0
+          },
+          "external_port_public": {
+            "type": "boolean",
+            "description": "whether the external host port is reachable from other machines"
           },
           "group_id": {
             "type": [
@@ -7036,6 +7042,10 @@
             "format": "int32",
             "minimum": 0
           },
+          "proxy_external_port_public": {
+            "type": "boolean",
+            "description": "whether the proxy host port is reachable from other machines"
+          },
           "proxy_port": {
             "type": [
               "integer",
@@ -7120,6 +7130,40 @@
           }
         }
       },
+      "ManagedNetworkingRequest": {
+        "type": "object",
+        "description": "direct host-port exposure settings for managed databases and queues.\nport fields use tri-state semantics: absent keeps the current port, null\nunpublishes it, and a number publishes that host port. newly published\nports are loopback-only unless the matching public flag is set to true.",
+        "properties": {
+          "external_port": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "external_port_public": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "proxy_external_port": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "proxy_external_port_public": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        }
+      },
       "MoveServiceRequest": {
         "type": "object",
         "properties": {
@@ -7155,6 +7199,13 @@
               "null"
             ],
             "description": "\"tcp\" (default) or \"udp\""
+          },
+          "public": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "publish on all host interfaces. omitted/false means loopback-only."
           }
         }
       },
@@ -7163,7 +7214,8 @@
         "required": [
           "host_port",
           "container_port",
-          "protocol"
+          "protocol",
+          "public"
         ],
         "properties": {
           "container_port": {
@@ -7179,6 +7231,10 @@
           "protocol": {
             "type": "string",
             "description": "\"tcp\" or \"udp\""
+          },
+          "public": {
+            "type": "boolean",
+            "description": "true when reachable from other machines; false is loopback-only"
           }
         }
       },
@@ -8523,6 +8579,17 @@
             "type": [
               "string",
               "null"
+            ]
+          },
+          "networking": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ManagedNetworkingRequest",
+                "description": "direct host-port exposure for a managed database or queue. absent\nleaves it unchanged; this field is not valid for app services."
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "rollout_strategy": {

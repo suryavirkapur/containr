@@ -169,9 +169,11 @@ const ServiceOverview = () => {
 												{
 													label: "Public port",
 													value: current().external_port
-														? `${current().public_ip ?? "server"}:${current().external_port}`
+														? `${current().public_ip ?? "server"}:${current().external_port} (${
+																current().external_port_public ? "public" : "loopback only"
+															})`
 														: "Not exposed",
-													mono: Boolean(current().external_port),
+													mono: false,
 												},
 												{ label: "Network", value: current().network_name, mono: true },
 											]}
