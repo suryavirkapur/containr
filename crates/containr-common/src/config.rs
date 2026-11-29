@@ -20,6 +20,41 @@ pub struct Config {
     pub storage: StorageConfig,
     #[serde(default)]
     pub updates: UpdatesConfig,
+    #[serde(default)]
+    pub runtime: RuntimeConfig,
+}
+
+/// default resource limits applied to application containers
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RuntimeConfig {
+    #[serde(default = "default_runtime_memory_limit_mb")]
+    pub default_memory_limit_mb: u64,
+    #[serde(default = "default_runtime_cpu_limit")]
+    pub default_cpu_limit: f64,
+    #[serde(default = "default_runtime_pids_limit")]
+    pub pids_limit: i64,
+}
+
+impl Default for RuntimeConfig {
+    fn default() -> Self {
+        Self {
+            default_memory_limit_mb: default_runtime_memory_limit_mb(),
+            default_cpu_limit: default_runtime_cpu_limit(),
+            pids_limit: default_runtime_pids_limit(),
+        }
+    }
+}
+
+fn default_runtime_memory_limit_mb() -> u64 {
+    512
+}
+
+fn default_runtime_cpu_limit() -> f64 {
+    1.0
+}
+
+fn default_runtime_pids_limit() -> i64 {
+    512
 }
 
 /// api server configuration

@@ -536,6 +536,9 @@ async fn run_server_command(
         }
     });
 
+    containr_runtime::docker::configure_runtime_defaults(
+        config.runtime.clone(),
+    );
     let encryption_secret =
         containr_api::security::resolve_encryption_secret(&config);
     let cron_scheduler = containr_runtime::CronJobScheduler::new(

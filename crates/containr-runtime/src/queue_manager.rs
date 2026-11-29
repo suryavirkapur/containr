@@ -151,7 +151,7 @@ impl QueueManager {
                 HashMap::from([(
                     format!("{}/tcp", queue.port),
                     Some(vec![bollard::models::PortBinding {
-                        host_ip: Some("0.0.0.0".to_string()),
+                        host_ip: Some("127.0.0.1".to_string()),
                         host_port: Some(external_port.to_string()),
                     }]),
                 )])

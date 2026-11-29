@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use bollard::container::LogOutput;
 use bollard::exec::{
@@ -30,6 +30,19 @@ use tokio::io::{AsyncWrite, AsyncWriteExt};
 use tracing::{error, info, warn};
 
 use crate::error::{ClientError, Result};
+use containr_common::config::RuntimeConfig;
+
+static RUNTIME_DEFAULTS: OnceLock<RuntimeConfig> = OnceLock::new();
+
+/// installs process-wide runtime defaults read from containr.toml. if not
+/// called (tests and helper processes), the built-in defaults apply.
+pub fn configure_runtime_defaults(config: RuntimeConfig) {
+    let _ = RUNTIME_DEFAULTS.set(config);
+}
+
+fn runtime_defaults() -> RuntimeConfig {
+    RUNTIME_DEFAULTS.get().cloned().unwrap_or_default()
+}
 
 pub const INTERNAL_NETWORK_NAME: &str = "containr-internal";
 
@@ -568,9 +581,28 @@ impl DockerContainerManager {
         };
 
         // build host config
+        let defaults = runtime_defaults();
         let host_config = HostConfig {
-            memory: config.memory_limit.map(|m| m as i64),
-            nano_cpus: config.cpu_limit.map(|c| (c * 1_000_000_000.0) as i64),
+            memory: Some(
+                config
+                    .memory_limit
+                    .unwrap_or(defaults.default_memory_limit_mb * 1024 * 1024)
+                    as i64,
+            ),
+            nano_cpus: Some(
+                (config.cpu_limit.unwrap_or(defaults.default_cpu_limit)
+                    * 1_000_000_000.0) as i64,
+            ),
+            pids_limit: Some(defaults.pids_limit),
+            security_opt: Some(vec!["no-new-privileges".to_string()]),
+            cap_drop: Some(vec![
+                "SYS_ADMIN".to_string(),
+                "SYS_MODULE".to_string(),
+                "SYS_RAWIO".to_string(),
+                "SYS_BOOT".to_string(),
+                "SYS_TIME".to_string(),
+                "MAC_ADMIN".to_string(),
+            ]),
             restart_policy,
             network_mode: config
                 .network
@@ -1325,7 +1357,7 @@ fn build_port_bindings(
     for mapping in port_mappings {
         let key = format!("{}/{}", mapping.container_port, mapping.protocol);
         let binding = PortBinding {
-            host_ip: None,
+            host_ip: Some("127.0.0.1".to_string()),
             host_port: Some(mapping.host_port.to_string()),
         };
         match bindings.get_mut(&key) {
@@ -1562,5 +1594,18 @@ mod tests {
         assert!(!unpack_seed_archive(&archive, &dest).expect("unpack"));
         assert!(dest.join("mine.txt").exists());
         assert!(!dest.join("conf.ini").exists());
+    }
+}
+
+#[cfg(test)]
+mod runtime_defaults_tests {
+    use super::*;
+
+    #[test]
+    fn runtime_defaults_apply_when_unset() {
+        let defaults = runtime_defaults();
+        assert_eq!(defaults.default_memory_limit_mb, 512);
+        assert_eq!(defaults.default_cpu_limit, 1.0);
+        assert_eq!(defaults.pids_limit, 512);
     }
 }
