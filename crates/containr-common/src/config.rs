@@ -27,6 +27,10 @@ pub struct Config {
 /// default resource limits applied to application containers
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RuntimeConfig {
+    /// apply the fallback limits below to post-upgrade services that do
+    /// not configure an explicit limit
+    #[serde(default = "default_runtime_fallback_limits_enabled")]
+    pub fallback_limits_enabled: bool,
     #[serde(default = "default_runtime_memory_limit_mb")]
     pub default_memory_limit_mb: u64,
     #[serde(default = "default_runtime_cpu_limit")]
@@ -38,11 +42,16 @@ pub struct RuntimeConfig {
 impl Default for RuntimeConfig {
     fn default() -> Self {
         Self {
+            fallback_limits_enabled: default_runtime_fallback_limits_enabled(),
             default_memory_limit_mb: default_runtime_memory_limit_mb(),
             default_cpu_limit: default_runtime_cpu_limit(),
             pids_limit: default_runtime_pids_limit(),
         }
     }
+}
+
+fn default_runtime_fallback_limits_enabled() -> bool {
+    true
 }
 
 fn default_runtime_memory_limit_mb() -> u64 {

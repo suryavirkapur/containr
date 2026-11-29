@@ -14,6 +14,10 @@ fn normalize_internal_host(host: &str) -> String {
     host.trim().trim_end_matches(".internal").to_string()
 }
 
+fn default_legacy_no_default_limits() -> bool {
+    true
+}
+
 /// supported database types
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -320,8 +324,18 @@ pub struct ManagedDatabase {
     #[serde(default)]
     pub proxy_external_port_public: bool,
     pub credentials: DatabaseCredentials,
-    pub memory_limit: u64,
-    pub cpu_limit: f64,
+    #[serde(default)]
+    pub memory_limit: Option<u64>,
+    #[serde(default)]
+    pub cpu_limit: Option<f64>,
+    /// explicit docker pids limit; managed databases receive no fallback
+    /// pids limit because postgres forks a process per connection
+    #[serde(default)]
+    pub pids_limit: Option<i64>,
+    /// pre-upgrade services are grandfathered out of fallback limits. when
+    /// old serialized data omits the field, treat it as legacy.
+    #[serde(default = "default_legacy_no_default_limits")]
+    pub legacy_no_default_limits: bool,
     pub status: ServiceStatus,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -353,8 +367,10 @@ impl ManagedDatabase {
             proxy_external_port: None,
             proxy_external_port_public: false,
             credentials: DatabaseCredentials::generate(db_type),
-            memory_limit: db_type.default_memory_limit(),
-            cpu_limit: db_type.default_cpu_limit(),
+            memory_limit: None,
+            cpu_limit: None,
+            pids_limit: None,
+            legacy_no_default_limits: false,
             status: ServiceStatus::Pending,
             created_at: now,
             updated_at: now,
@@ -647,8 +663,17 @@ pub struct ManagedQueue {
     #[serde(default)]
     pub external_port_public: bool,
     pub credentials: QueueCredentials,
-    pub memory_limit: u64,
-    pub cpu_limit: f64,
+    #[serde(default)]
+    pub memory_limit: Option<u64>,
+    #[serde(default)]
+    pub cpu_limit: Option<f64>,
+    /// explicit docker pids limit; -1 means unlimited
+    #[serde(default)]
+    pub pids_limit: Option<i64>,
+    /// pre-upgrade services are grandfathered out of fallback limits. when
+    /// old serialized data omits the field, treat it as legacy.
+    #[serde(default = "default_legacy_no_default_limits")]
+    pub legacy_no_default_limits: bool,
     pub status: ServiceStatus,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -674,8 +699,10 @@ impl ManagedQueue {
             external_port: None,
             external_port_public: false,
             credentials: QueueCredentials::generate(queue_type),
-            memory_limit: queue_type.default_memory_limit(),
-            cpu_limit: queue_type.default_cpu_limit(),
+            memory_limit: None,
+            cpu_limit: None,
+            pids_limit: None,
+            legacy_no_default_limits: false,
             status: ServiceStatus::Pending,
             created_at: now,
             updated_at: now,

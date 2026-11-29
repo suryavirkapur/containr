@@ -76,11 +76,17 @@ staging = true
 
 
 [runtime]
-# fallback memory limit for app containers without an explicit limit (mib)
+# apply fallback memory/cpu/pids limits to services created after the
+# resource-limit upgrade when they leave limits unset. legacy services are
+# never given fallback limits. set false to disable fallback limits entirely.
+fallback_limits_enabled = true
+# fallback memory limit without an explicit limit (mib)
 default_memory_limit_mb = 2048
-# fallback cpu cores for app containers without an explicit limit
+# fallback cpu cores without an explicit limit
 default_cpu_limit = 2.0
-# maximum process ids per app container (-1 disables docker's pid limit)
+# maximum process ids per app/queue container (-1 disables docker's pid
+# limit). managed databases never receive this fallback; set a service-level
+# pids limit explicitly if one is needed.
 pids_limit = 512
 
 [storage]

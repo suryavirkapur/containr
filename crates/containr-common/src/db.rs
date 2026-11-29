@@ -631,6 +631,10 @@ impl Database {
                     http_only_domains: svc.http_only_domains(),
                     cloudflare_domains: svc.cloudflare_domains(),
                     schedule: svc.schedule.clone(),
+                    memory_limit: svc.memory_limit,
+                    cpu_limit: svc.cpu_limit,
+                    pids_limit: svc.pids_limit,
+                    legacy_no_default_limits: svc.legacy_no_default_limits,
                     notes: svc.notes.clone(),
                     port_mappings: svc.port_mappings.clone(),
                     public_http: svc.is_public_http(),
@@ -677,6 +681,10 @@ impl Database {
                 http_only_domains: Vec::new(),
                 cloudflare_domains: Vec::new(),
                 schedule: None,
+                memory_limit: db.memory_limit,
+                cpu_limit: db.cpu_limit,
+                pids_limit: db.pids_limit,
+                legacy_no_default_limits: db.legacy_no_default_limits,
                 notes: None,
                 port_mappings: Vec::new(),
                 public_http: false,
@@ -729,6 +737,10 @@ impl Database {
                 http_only_domains: Vec::new(),
                 cloudflare_domains: Vec::new(),
                 schedule: None,
+                memory_limit: queue.memory_limit,
+                cpu_limit: queue.cpu_limit,
+                pids_limit: queue.pids_limit,
+                legacy_no_default_limits: queue.legacy_no_default_limits,
                 notes: None,
                 port_mappings: Vec::new(),
                 public_http: false,
@@ -1746,9 +1758,9 @@ impl SqliteDatabase {
     fn save_managed_database(&self, db: &ManagedDatabase) -> Result<()> {
         self.run(async {
             sqlx::query(
-                r#"INSERT INTO managed_databases (id, owner_id, group_id, name, db_type, version, container_id, volume_name, host_data_path, internal_host, port, external_port, external_port_public, pitr_enabled, pitr_last_base_backup_at, pitr_last_base_backup_label, proxy_enabled, proxy_external_port, proxy_external_port_public, credentials, memory_limit, cpu_limit, status, created_at, updated_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                   ON CONFLICT(id) DO UPDATE SET owner_id=excluded.owner_id, group_id=excluded.group_id, name=excluded.name, db_type=excluded.db_type, version=excluded.version, container_id=excluded.container_id, volume_name=excluded.volume_name, host_data_path=excluded.host_data_path, internal_host=excluded.internal_host, port=excluded.port, external_port=excluded.external_port, external_port_public=excluded.external_port_public, pitr_enabled=excluded.pitr_enabled, pitr_last_base_backup_at=excluded.pitr_last_base_backup_at, pitr_last_base_backup_label=excluded.pitr_last_base_backup_label, proxy_enabled=excluded.proxy_enabled, proxy_external_port=excluded.proxy_external_port, proxy_external_port_public=excluded.proxy_external_port_public, credentials=excluded.credentials, memory_limit=excluded.memory_limit, cpu_limit=excluded.cpu_limit, status=excluded.status, created_at=excluded.created_at, updated_at=excluded.updated_at"#
+                r#"INSERT INTO managed_databases (id, owner_id, group_id, name, db_type, version, container_id, volume_name, host_data_path, internal_host, port, external_port, external_port_public, pitr_enabled, pitr_last_base_backup_at, pitr_last_base_backup_label, proxy_enabled, proxy_external_port, proxy_external_port_public, credentials, memory_limit, cpu_limit, pids_limit, legacy_no_default_limits, status, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(id) DO UPDATE SET owner_id=excluded.owner_id, group_id=excluded.group_id, name=excluded.name, db_type=excluded.db_type, version=excluded.version, container_id=excluded.container_id, volume_name=excluded.volume_name, host_data_path=excluded.host_data_path, internal_host=excluded.internal_host, port=excluded.port, external_port=excluded.external_port, external_port_public=excluded.external_port_public, pitr_enabled=excluded.pitr_enabled, pitr_last_base_backup_at=excluded.pitr_last_base_backup_at, pitr_last_base_backup_label=excluded.pitr_last_base_backup_label, proxy_enabled=excluded.proxy_enabled, proxy_external_port=excluded.proxy_external_port, proxy_external_port_public=excluded.proxy_external_port_public, credentials=excluded.credentials, memory_limit=excluded.memory_limit, cpu_limit=excluded.cpu_limit, pids_limit=excluded.pids_limit, legacy_no_default_limits=excluded.legacy_no_default_limits, status=excluded.status, created_at=excluded.created_at, updated_at=excluded.updated_at"#
             )
             .bind(db.id.to_string())
             .bind(db.owner_id.to_string())
@@ -1770,8 +1782,10 @@ impl SqliteDatabase {
             .bind(db.proxy_external_port.map(|p| p as i64))
             .bind(if db.proxy_external_port_public { 1 } else { 0 })
             .bind(serde_json::to_string(&db.credentials)?)
-            .bind(db.memory_limit.to_string())
-            .bind(db.cpu_limit.to_string())
+            .bind(db.memory_limit.map(|value| value.to_string()))
+            .bind(db.cpu_limit.map(|value| value.to_string()))
+            .bind(db.pids_limit.map(|value| value.to_string()))
+            .bind(if db.legacy_no_default_limits { 1 } else { 0 })
             .bind(serde_json::to_string(&db.status)?)
             .bind(db.created_at.to_rfc3339())
             .bind(db.updated_at.to_rfc3339())
@@ -1846,9 +1860,9 @@ impl SqliteDatabase {
     fn save_managed_queue(&self, q: &ManagedQueue) -> Result<()> {
         self.run(async {
             sqlx::query(
-                r#"INSERT INTO managed_queues (id, owner_id, group_id, name, queue_type, version, container_id, volume_name, host_data_path, internal_host, port, external_port, external_port_public, credentials, memory_limit, cpu_limit, status, created_at, updated_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                   ON CONFLICT(id) DO UPDATE SET owner_id=excluded.owner_id, group_id=excluded.group_id, name=excluded.name, queue_type=excluded.queue_type, version=excluded.version, container_id=excluded.container_id, volume_name=excluded.volume_name, host_data_path=excluded.host_data_path, internal_host=excluded.internal_host, port=excluded.port, external_port=excluded.external_port, external_port_public=excluded.external_port_public, credentials=excluded.credentials, memory_limit=excluded.memory_limit, cpu_limit=excluded.cpu_limit, status=excluded.status, created_at=excluded.created_at, updated_at=excluded.updated_at"#
+                r#"INSERT INTO managed_queues (id, owner_id, group_id, name, queue_type, version, container_id, volume_name, host_data_path, internal_host, port, external_port, external_port_public, credentials, memory_limit, cpu_limit, pids_limit, legacy_no_default_limits, status, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(id) DO UPDATE SET owner_id=excluded.owner_id, group_id=excluded.group_id, name=excluded.name, queue_type=excluded.queue_type, version=excluded.version, container_id=excluded.container_id, volume_name=excluded.volume_name, host_data_path=excluded.host_data_path, internal_host=excluded.internal_host, port=excluded.port, external_port=excluded.external_port, external_port_public=excluded.external_port_public, credentials=excluded.credentials, memory_limit=excluded.memory_limit, cpu_limit=excluded.cpu_limit, pids_limit=excluded.pids_limit, legacy_no_default_limits=excluded.legacy_no_default_limits, status=excluded.status, created_at=excluded.created_at, updated_at=excluded.updated_at"#
             )
             .bind(q.id.to_string())
             .bind(q.owner_id.to_string())
@@ -1864,8 +1878,10 @@ impl SqliteDatabase {
             .bind(q.external_port.map(|p| p as i64))
             .bind(if q.external_port_public { 1 } else { 0 })
             .bind(serde_json::to_string(&q.credentials)?)
-            .bind(q.memory_limit.to_string())
-            .bind(q.cpu_limit.to_string())
+            .bind(q.memory_limit.map(|value| value.to_string()))
+            .bind(q.cpu_limit.map(|value| value.to_string()))
+            .bind(q.pids_limit.map(|value| value.to_string()))
+            .bind(if q.legacy_no_default_limits { 1 } else { 0 })
             .bind(serde_json::to_string(&q.status)?)
             .bind(q.created_at.to_rfc3339())
             .bind(q.updated_at.to_rfc3339())
@@ -2643,6 +2659,8 @@ fn row_to_service(row: Option<&SqliteRow>) -> Result<Option<ContainerService>> {
         row.try_get("memory_limit").map_err(Error::from)?;
     let cpu_limit: Option<String> =
         row.try_get("cpu_limit").map_err(Error::from)?;
+    let pids_limit: Option<String> =
+        row.try_get("pids_limit").map_err(Error::from)?;
     let depends_on: String = row.try_get("depends_on").map_err(Error::from)?;
     let health_check: Option<String> =
         row.try_get("health_check").map_err(Error::from)?;
@@ -2695,6 +2713,11 @@ fn row_to_service(row: Option<&SqliteRow>) -> Result<Option<ContainerService>> {
             as u32,
         memory_limit: memory_limit.and_then(|s| s.parse::<u64>().ok()),
         cpu_limit: cpu_limit.and_then(|s| s.parse::<f64>().ok()),
+        pids_limit: pids_limit.and_then(|s| s.parse::<i64>().ok()),
+        legacy_no_default_limits: row
+            .try_get::<i32, _>("legacy_no_default_limits")
+            .map_err(Error::from)?
+            != 0,
         depends_on: serde_json::from_str(&depends_on).unwrap_or_default(),
         health_check: health_check.and_then(|h| serde_json::from_str(&h).ok()),
         restart_policy: serde_json::from_str(&restart_policy)
@@ -2911,9 +2934,12 @@ fn row_to_managed_database(
         row.try_get("proxy_external_port").map_err(Error::from)?;
     let credentials: String =
         row.try_get("credentials").map_err(Error::from)?;
-    let memory_limit: String =
+    let memory_limit: Option<String> =
         row.try_get("memory_limit").map_err(Error::from)?;
-    let cpu_limit: String = row.try_get("cpu_limit").map_err(Error::from)?;
+    let cpu_limit: Option<String> =
+        row.try_get("cpu_limit").map_err(Error::from)?;
+    let pids_limit: Option<String> =
+        row.try_get("pids_limit").map_err(Error::from)?;
     let db_type: String = row.try_get("db_type").map_err(Error::from)?;
     let status: String = row.try_get("status").map_err(Error::from)?;
     Ok(Some(ManagedDatabase {
@@ -2966,8 +2992,13 @@ fn row_to_managed_database(
                 database_name: "".to_string(),
             }
         }),
-        memory_limit: memory_limit.parse().unwrap_or_default(),
-        cpu_limit: cpu_limit.parse().unwrap_or_default(),
+        memory_limit: memory_limit.and_then(|s| s.parse::<u64>().ok()),
+        cpu_limit: cpu_limit.and_then(|s| s.parse::<f64>().ok()),
+        pids_limit: pids_limit.and_then(|s| s.parse::<i64>().ok()),
+        legacy_no_default_limits: row
+            .try_get::<i32, _>("legacy_no_default_limits")
+            .map_err(Error::from)?
+            != 0,
         status: serde_json::from_str(&status).unwrap_or(ServiceStatus::Pending),
         created_at: DateTime::parse_from_rfc3339(&created_at)
             .map_err(|e| Error::Internal(e.to_string()))?
@@ -2995,9 +3026,12 @@ fn row_to_managed_queue(
         row.try_get("external_port").map_err(Error::from)?;
     let credentials: String =
         row.try_get("credentials").map_err(Error::from)?;
-    let memory_limit: String =
+    let memory_limit: Option<String> =
         row.try_get("memory_limit").map_err(Error::from)?;
-    let cpu_limit: String = row.try_get("cpu_limit").map_err(Error::from)?;
+    let cpu_limit: Option<String> =
+        row.try_get("cpu_limit").map_err(Error::from)?;
+    let pids_limit: Option<String> =
+        row.try_get("pids_limit").map_err(Error::from)?;
     let queue_type: String = row.try_get("queue_type").map_err(Error::from)?;
     let status: String = row.try_get("status").map_err(Error::from)?;
     Ok(Some(ManagedQueue {
@@ -3030,8 +3064,13 @@ fn row_to_managed_queue(
                 password: "".to_string(),
             }
         }),
-        memory_limit: memory_limit.parse().unwrap_or_default(),
-        cpu_limit: cpu_limit.parse().unwrap_or_default(),
+        memory_limit: memory_limit.and_then(|s| s.parse::<u64>().ok()),
+        cpu_limit: cpu_limit.and_then(|s| s.parse::<f64>().ok()),
+        pids_limit: pids_limit.and_then(|s| s.parse::<i64>().ok()),
+        legacy_no_default_limits: row
+            .try_get::<i32, _>("legacy_no_default_limits")
+            .map_err(Error::from)?
+            != 0,
         status: serde_json::from_str(&status).unwrap_or(ServiceStatus::Pending),
         created_at: DateTime::parse_from_rfc3339(&created_at)
             .map_err(|e| Error::Internal(e.to_string()))?
@@ -3138,9 +3177,9 @@ async fn insert_service(
     };
 
     sqlx::query(
-        r#"INSERT INTO services (id, app_id, name, image, service_type, port, expose_http, additional_ports, replicas, memory_limit, cpu_limit, depends_on, health_check, restart_policy, registry_auth, env_vars, domains, http_only_domains, cloudflare_domains, build_context, dockerfile_path, build_target, build_args, command, entrypoint, working_dir, schedule, mounts, notes, basic_auth, login_gate, port_mappings, files, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-           ON CONFLICT(id) DO UPDATE SET app_id=excluded.app_id, name=excluded.name, image=excluded.image, service_type=excluded.service_type, port=excluded.port, expose_http=excluded.expose_http, additional_ports=excluded.additional_ports, replicas=excluded.replicas, memory_limit=excluded.memory_limit, cpu_limit=excluded.cpu_limit, depends_on=excluded.depends_on, health_check=excluded.health_check, restart_policy=excluded.restart_policy, registry_auth=excluded.registry_auth, env_vars=excluded.env_vars, domains=excluded.domains, http_only_domains=excluded.http_only_domains, cloudflare_domains=excluded.cloudflare_domains, build_context=excluded.build_context, dockerfile_path=excluded.dockerfile_path, build_target=excluded.build_target, build_args=excluded.build_args, command=excluded.command, entrypoint=excluded.entrypoint, working_dir=excluded.working_dir, schedule=excluded.schedule, mounts=excluded.mounts, notes=excluded.notes, basic_auth=excluded.basic_auth, login_gate=excluded.login_gate, port_mappings=excluded.port_mappings, files=excluded.files, created_at=excluded.created_at, updated_at=excluded.updated_at"#
+        r#"INSERT INTO services (id, app_id, name, image, service_type, port, expose_http, additional_ports, replicas, memory_limit, cpu_limit, pids_limit, legacy_no_default_limits, depends_on, health_check, restart_policy, registry_auth, env_vars, domains, http_only_domains, cloudflare_domains, build_context, dockerfile_path, build_target, build_args, command, entrypoint, working_dir, schedule, mounts, notes, basic_auth, login_gate, port_mappings, files, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET app_id=excluded.app_id, name=excluded.name, image=excluded.image, service_type=excluded.service_type, port=excluded.port, expose_http=excluded.expose_http, additional_ports=excluded.additional_ports, replicas=excluded.replicas, memory_limit=excluded.memory_limit, cpu_limit=excluded.cpu_limit, pids_limit=excluded.pids_limit, legacy_no_default_limits=excluded.legacy_no_default_limits, depends_on=excluded.depends_on, health_check=excluded.health_check, restart_policy=excluded.restart_policy, registry_auth=excluded.registry_auth, env_vars=excluded.env_vars, domains=excluded.domains, http_only_domains=excluded.http_only_domains, cloudflare_domains=excluded.cloudflare_domains, build_context=excluded.build_context, dockerfile_path=excluded.dockerfile_path, build_target=excluded.build_target, build_args=excluded.build_args, command=excluded.command, entrypoint=excluded.entrypoint, working_dir=excluded.working_dir, schedule=excluded.schedule, mounts=excluded.mounts, notes=excluded.notes, basic_auth=excluded.basic_auth, login_gate=excluded.login_gate, port_mappings=excluded.port_mappings, files=excluded.files, created_at=excluded.created_at, updated_at=excluded.updated_at"#
     )
     .bind(svc.id.to_string())
     .bind(svc.app_id.to_string())
@@ -3153,6 +3192,8 @@ async fn insert_service(
     .bind(svc.replicas as i64)
     .bind(svc.memory_limit.map(|m| m.to_string()))
     .bind(svc.cpu_limit.map(|c| c.to_string()))
+    .bind(svc.pids_limit.map(|p| p.to_string()))
+    .bind(if svc.legacy_no_default_limits { 1 } else { 0 })
     .bind(serde_json::to_string(&svc.depends_on)?)
     .bind(health_check)
     .bind(serde_json::to_string(&svc.restart_policy)?)
@@ -3269,6 +3310,77 @@ mod tests {
         app.services.clear();
         db.save_app(&app).expect("save app without services");
         assert!(db.get_service(svc_id).expect("get service").is_none());
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn legacy_resource_limit_migration_marks_existing_services() {
+        let (db, dir) = open_temp_db();
+        let app = seed_app(&db);
+        let owner_id = app.owner_id;
+        let database = ManagedDatabase::new(
+            owner_id,
+            "postgres".to_string(),
+            DatabaseType::Postgresql,
+        );
+        let queue = ManagedQueue::new(
+            owner_id,
+            "queue".to_string(),
+            QueueType::Rabbitmq,
+        );
+        db.save_managed_database(&database).expect("save database");
+        db.save_managed_queue(&queue).expect("save queue");
+
+        // Rows inserted after migration 010 normally default to post-upgrade
+        // behavior. Re-run only the migration's row updates here to simulate
+        // rows that existed when the upgrade was applied.
+        db.store
+            .run(async {
+                for statement in [
+                    "update services set legacy_no_default_limits = 1",
+                    "update managed_databases set legacy_no_default_limits = 1",
+                    "update managed_queues set legacy_no_default_limits = 1",
+                ] {
+                    sqlx::query(statement)
+                        .execute(&db.store.pool)
+                        .await
+                        .map_err(Error::from)?;
+                }
+                Ok(())
+            })
+            .expect("apply legacy updates");
+
+        let service = db
+            .get_service(app.services[0].id)
+            .expect("get service")
+            .expect("service");
+        let database = db
+            .get_managed_database(database.id)
+            .expect("get database")
+            .expect("database");
+        let queue = db
+            .get_managed_queue(queue.id)
+            .expect("get queue")
+            .expect("queue");
+        assert!(service.legacy_no_default_limits);
+        assert!(database.legacy_no_default_limits);
+        assert!(queue.legacy_no_default_limits);
+        assert!(service.memory_limit.is_none());
+        assert!(service.cpu_limit.is_none());
+        assert!(service.pids_limit.is_none());
+
+        let resolved = crate::resource_limits::resolve_resource_limits(
+            service.memory_limit,
+            service.cpu_limit,
+            service.pids_limit,
+            service.legacy_no_default_limits,
+            &crate::config::RuntimeConfig::default(),
+            true,
+        );
+        assert_eq!(resolved.memory_limit_bytes, None);
+        assert_eq!(resolved.cpu_limit, None);
+        assert_eq!(resolved.pids_limit, None);
 
         let _ = std::fs::remove_dir_all(dir);
     }

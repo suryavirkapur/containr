@@ -28,12 +28,13 @@ use chrono::Utc;
 use futures::StreamExt;
 use tracing::{error, info};
 
-use crate::docker::create_bridge_network;
+use crate::docker::{create_bridge_network, runtime_defaults};
 use crate::error::{ClientError, Result};
 use crate::ImageManager;
 use containr_common::managed_services::{
     DatabaseType, ManagedDatabase, ServiceStatus, POSTGRES_PROXY_PORT,
 };
+use containr_common::resource_limits::resolve_resource_limits;
 
 const PGDOG_IMAGE: &str = "ghcr.io/pgdogdev/pgdog:v0.1.6";
 const PGDOG_BINARY_PATH: &str = "/usr/local/bin/pgdog";
@@ -161,13 +162,25 @@ impl DatabaseManager {
             format!("{:?}", db.db_type).to_lowercase(),
         );
 
+        let resources = resolve_resource_limits(
+            db.memory_limit,
+            db.cpu_limit,
+            db.pids_limit,
+            db.legacy_no_default_limits,
+            &runtime_defaults(),
+            false,
+        );
+        let memory = resources
+            .memory_limit_bytes
+            .map(|value| Self::u64_to_i64(value, "database memory_limit"))
+            .transpose()?;
         let host_config = HostConfig {
             mounts: Some(mounts),
-            memory: Some(Self::u64_to_i64(
-                db.memory_limit,
-                "database memory_limit",
-            )?),
-            nano_cpus: Some((db.cpu_limit * 1_000_000_000.0) as i64),
+            memory,
+            nano_cpus: resources
+                .cpu_limit
+                .map(|value| (value * 1_000_000_000.0) as i64),
+            pids_limit: resources.pids_limit,
             restart_policy: Some(RestartPolicy {
                 name: Some(RestartPolicyNameEnum::UNLESS_STOPPED),
                 maximum_retry_count: None,

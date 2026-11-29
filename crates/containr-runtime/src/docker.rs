@@ -31,6 +31,7 @@ use tracing::{error, info, warn};
 
 use crate::error::{ClientError, Result};
 use containr_common::config::RuntimeConfig;
+use containr_common::resource_limits::resolve_resource_limits;
 
 static RUNTIME_DEFAULTS: OnceLock<RuntimeConfig> = OnceLock::new();
 
@@ -40,7 +41,7 @@ pub fn configure_runtime_defaults(config: RuntimeConfig) {
     let _ = RUNTIME_DEFAULTS.set(config);
 }
 
-fn runtime_defaults() -> RuntimeConfig {
+pub(crate) fn runtime_defaults() -> RuntimeConfig {
     RUNTIME_DEFAULTS.get().cloned().unwrap_or_default()
 }
 
@@ -199,6 +200,10 @@ pub struct DockerContainerConfig {
     pub working_dir: Option<String>,
     pub memory_limit: Option<u64>,
     pub cpu_limit: Option<f64>,
+    /// explicit docker pids limit; fallback applies only to post-upgrade services
+    pub pids_limit: Option<i64>,
+    /// pre-upgrade services are grandfathered out of fallback limits
+    pub legacy_no_default_limits: bool,
     /// primary docker network to attach to during container creation
     pub network: Option<DockerNetworkAttachment>,
     /// bind mounts attached when the container starts
@@ -583,19 +588,20 @@ impl DockerContainerManager {
         };
 
         // build host config
-        let defaults = runtime_defaults();
+        let resources = resolve_resource_limits(
+            config.memory_limit,
+            config.cpu_limit,
+            config.pids_limit,
+            config.legacy_no_default_limits,
+            &runtime_defaults(),
+            true,
+        );
         let host_config = HostConfig {
-            memory: Some(
-                config
-                    .memory_limit
-                    .unwrap_or(defaults.default_memory_limit_mb * 1024 * 1024)
-                    as i64,
-            ),
-            nano_cpus: Some(
-                (config.cpu_limit.unwrap_or(defaults.default_cpu_limit)
-                    * 1_000_000_000.0) as i64,
-            ),
-            pids_limit: Some(defaults.pids_limit),
+            memory: resources.memory_limit_bytes.map(|value| value as i64),
+            nano_cpus: resources
+                .cpu_limit
+                .map(|value| (value * 1_000_000_000.0) as i64),
+            pids_limit: resources.pids_limit,
             security_opt: Some(vec!["no-new-privileges".to_string()]),
             cap_drop: Some(vec![
                 "SYS_ADMIN".to_string(),

@@ -18,6 +18,7 @@ import {
 	StatusDot,
 } from "../../components/ui";
 import { formatBytes, formatDuration, formatPercent, shortId, timeAgo } from "../../lib/format";
+import { resourceLimitRows } from "../../lib/resource-limits";
 import { displayHost, publicPorts, typeLabel } from "../../lib/services";
 import { useService } from "./context";
 
@@ -269,6 +270,24 @@ const ServiceOverview = () => {
 										View metrics →
 									</A>
 								</div>
+							</Show>
+						</Card>
+
+						<Card
+							title="Resources"
+							actions={
+								<LinkButton href={`/services/${ctx.id()}/settings`} variant="ghost" size="sm">
+									Manage
+									<ArrowRight />
+								</LinkButton>
+							}
+						>
+							<DescriptionList class="-my-2.5" items={resourceLimitRows(current().resource_limits)} />
+							<Show when={current().resource_limits.legacy_no_default_limits}>
+								<p class="mt-3 text-[12px] text-fg-subtle">
+									This service existed before default resource limits. Values stay uncapped until
+									an explicit limit is saved.
+								</p>
 							</Show>
 						</Card>
 

@@ -256,6 +256,7 @@ export type ServiceInput = {
 	replicas?: number;
 	memory_limit_mb?: number | null;
 	cpu_limit?: number | null;
+	pids_limit?: number | null;
 	depends_on?: string[];
 	health_check?: {
 		path: string;
@@ -303,6 +304,7 @@ export type CreateRequest =
 			version?: string;
 			memory_limit_mb?: number;
 			cpu_limit?: number;
+			pids_limit?: number;
 			group_id?: string;
 	  }
 	| {

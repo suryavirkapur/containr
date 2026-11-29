@@ -6185,6 +6185,14 @@
               "name": {
                 "type": "string"
               },
+              "pids_limit": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64",
+                "description": "explicit docker pids limit; managed databases receive no fallback pids limit"
+              },
               "source": {
                 "type": "string",
                 "enum": [
@@ -6888,6 +6896,7 @@
           "http_only_domains",
           "cloudflare_domains",
           "default_urls",
+          "resource_limits",
           "port_mappings",
           "public_http",
           "desired_instances",
@@ -7066,6 +7075,9 @@
           "resource_kind": {
             "type": "string"
           },
+          "resource_limits": {
+            "$ref": "#/components/schemas/ResourceLimitsResponse"
+          },
           "running_instances": {
             "type": "integer",
             "format": "int32",
@@ -7161,6 +7173,34 @@
               "boolean",
               "null"
             ]
+          }
+        }
+      },
+      "ManagedResourcesRequest": {
+        "type": "object",
+        "description": "explicit resource limits for managed databases and queues. fields are\ntri-state: absent keeps the current value, null clears it, and a number\nsets it. cleared values then follow the service's legacy/fallback state.",
+        "properties": {
+          "cpu_limit": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "memory_limit_mb": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "pids_limit": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
           }
         }
       },
@@ -7418,6 +7458,85 @@
           },
           "private": {
             "type": "boolean"
+          }
+        }
+      },
+      "ResourceLimitsResponse": {
+        "type": "object",
+        "required": [
+          "legacy_no_default_limits",
+          "fallback_limits_enabled",
+          "memory_state",
+          "cpu_state",
+          "pids_state"
+        ],
+        "properties": {
+          "cpu_limit": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "explicit cpu limit stored on the service, if any"
+          },
+          "cpu_state": {
+            "type": "string",
+            "description": "explicit, fallback, none, or legacy_none"
+          },
+          "effective_cpu_limit": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "effective_memory_limit_mb": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "effective_pids_limit": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "fallback_limits_enabled": {
+            "type": "boolean",
+            "description": "whether fallback limits are enabled in containr.toml"
+          },
+          "legacy_no_default_limits": {
+            "type": "boolean",
+            "description": "true for services present before fallback limits were introduced"
+          },
+          "memory_limit_mb": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "explicit memory limit stored on the service, if any",
+            "minimum": 0
+          },
+          "memory_state": {
+            "type": "string",
+            "description": "explicit, fallback, none, or legacy_none"
+          },
+          "pids_limit": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "explicit docker pids limit stored on the service, if any"
+          },
+          "pids_state": {
+            "type": "string",
+            "description": "explicit, fallback, none, or legacy_none"
           }
         }
       },
@@ -7867,6 +7986,14 @@
             ],
             "description": "free-text description (max 4000 chars). absent keeps the current\nvalue, null clears it"
           },
+          "pids_limit": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "explicit docker pids limit; -1 means unlimited. omitted/null leaves it unset"
+          },
           "port": {
             "type": "integer",
             "format": "int32",
@@ -7980,6 +8107,7 @@
           "cloudflare_domains",
           "additional_ports",
           "replicas",
+          "legacy_no_default_limits",
           "depends_on",
           "restart_policy",
           "env_vars",
@@ -8112,6 +8240,9 @@
               "null"
             ]
           },
+          "legacy_no_default_limits": {
+            "type": "boolean"
+          },
           "login_gate": {
             "oneOf": [
               {
@@ -8144,6 +8275,13 @@
               "string",
               "null"
             ]
+          },
+          "pids_limit": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
           },
           "port": {
             "type": "integer",
@@ -8586,6 +8724,17 @@
               {
                 "$ref": "#/components/schemas/ManagedNetworkingRequest",
                 "description": "direct host-port exposure for a managed database or queue. absent\nleaves it unchanged; this field is not valid for app services."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "resources": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ManagedResourcesRequest",
+                "description": "resource limits for a managed database or queue. absent leaves them\nunchanged; null inside this object clears that explicit limit."
               },
               {
                 "type": "null"

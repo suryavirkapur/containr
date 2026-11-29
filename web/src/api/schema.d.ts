@@ -1465,6 +1465,11 @@ export interface components {
             /** Format: int64 */
             memory_limit_mb?: number | null;
             name: string;
+            /**
+             * Format: int64
+             * @description explicit docker pids limit; managed databases receive no fallback pids limit
+             */
+            pids_limit?: number | null;
             /** @enum {string} */
             source: "template";
             template: string;
@@ -1729,6 +1734,7 @@ export interface components {
             public_http: boolean;
             public_ip?: string | null;
             resource_kind: string;
+            resource_limits: components["schemas"]["ResourceLimitsResponse"];
             /** Format: int32 */
             running_instances: number;
             schedule?: string | null;
@@ -1764,6 +1770,19 @@ export interface components {
             /** Format: int32 */
             proxy_external_port?: number | null;
             proxy_external_port_public?: boolean | null;
+        };
+        /**
+         * @description explicit resource limits for managed databases and queues. fields are
+         *     tri-state: absent keeps the current value, null clears it, and a number
+         *     sets it. cleared values then follow the service's legacy/fallback state.
+         */
+        ManagedResourcesRequest: {
+            /** Format: double */
+            cpu_limit?: number | null;
+            /** Format: int64 */
+            memory_limit_mb?: number | null;
+            /** Format: int64 */
+            pids_limit?: number | null;
         };
         MoveServiceRequest: {
             /** @description target project (app) id; null moves the service out of any project */
@@ -1847,6 +1866,39 @@ export interface components {
             id: number;
             name: string;
             private: boolean;
+        };
+        ResourceLimitsResponse: {
+            /**
+             * Format: double
+             * @description explicit cpu limit stored on the service, if any
+             */
+            cpu_limit?: number | null;
+            /** @description explicit, fallback, none, or legacy_none */
+            cpu_state: string;
+            /** Format: double */
+            effective_cpu_limit?: number | null;
+            /** Format: int64 */
+            effective_memory_limit_mb?: number | null;
+            /** Format: int64 */
+            effective_pids_limit?: number | null;
+            /** @description whether fallback limits are enabled in containr.toml */
+            fallback_limits_enabled: boolean;
+            /** @description true for services present before fallback limits were introduced */
+            legacy_no_default_limits: boolean;
+            /**
+             * Format: int64
+             * @description explicit memory limit stored on the service, if any
+             */
+            memory_limit_mb?: number | null;
+            /** @description explicit, fallback, none, or legacy_none */
+            memory_state: string;
+            /**
+             * Format: int64
+             * @description explicit docker pids limit stored on the service, if any
+             */
+            pids_limit?: number | null;
+            /** @description explicit, fallback, none, or legacy_none */
+            pids_state: string;
         };
         /** @description asks for the stored value of one secret environment variable */
         RevealEnvVarRequest: {
@@ -1963,6 +2015,11 @@ export interface components {
              *     value, null clears it
              */
             notes?: string | null;
+            /**
+             * Format: int64
+             * @description explicit docker pids limit; -1 means unlimited. omitted/null leaves it unset
+             */
+            pids_limit?: number | null;
             /** Format: int32 */
             port: number;
             /** @description published host ports. absent keeps the current mappings */
@@ -2006,12 +2063,15 @@ export interface components {
             health_check?: components["schemas"]["HealthCheckResponse"] | null;
             http_only_domains: string[];
             image?: string | null;
+            legacy_no_default_limits: boolean;
             login_gate?: components["schemas"]["LoginGateResponse"] | null;
             /** Format: int64 */
             memory_limit_mb?: number | null;
             mounts: components["schemas"]["ServiceMountRequest"][];
             name: string;
             notes?: string | null;
+            /** Format: int64 */
+            pids_limit?: number | null;
             /** Format: int32 */
             port: number;
             port_mappings: components["schemas"]["PortMappingResponse"][];
@@ -2167,6 +2227,7 @@ export interface components {
             env_vars?: components["schemas"]["EnvVarRequest"][] | null;
             github_url?: string | null;
             networking?: components["schemas"]["ManagedNetworkingRequest"] | null;
+            resources?: components["schemas"]["ManagedResourcesRequest"] | null;
             rollout_strategy?: string | null;
             service?: components["schemas"]["ServiceRequest"] | null;
         };

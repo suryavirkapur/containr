@@ -32,7 +32,7 @@ use crate::handlers::deployments::{
 };
 use crate::security::{encrypt_value, resolve_encryption_secret};
 use crate::state::AppState;
-use containr_common::config::ProxyConfig;
+use containr_common::config::{ProxyConfig, RuntimeConfig};
 use containr_common::managed_services::{
     DatabaseType, ManagedDatabase, ManagedQueue, QueueType, ServiceStatus,
 };
@@ -42,6 +42,9 @@ use containr_common::models::{
     DeploymentStatus, EnvVar, HealthCheck, HttpRequestLog, LoginGate,
     LoginGateScope, PortMapping, PortProtocol, RestartPolicy, RolloutStrategy,
     ServiceDeployment, ServiceMount, ServiceRegistryAuth, ServiceType,
+};
+use containr_common::resource_limits::{
+    resolve_resource_limits, ResourceLimitResolution,
 };
 use containr_common::service_inventory::{
     ServiceInventoryItem, ServiceResourceKind,
@@ -74,6 +77,57 @@ pub struct ServiceLogsQuery {
 
 fn default_tail() -> usize {
     100
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ResourceLimitsResponse {
+    /// explicit memory limit stored on the service, if any
+    pub memory_limit_mb: Option<u64>,
+    /// explicit cpu limit stored on the service, if any
+    pub cpu_limit: Option<f64>,
+    /// explicit docker pids limit stored on the service, if any
+    pub pids_limit: Option<i64>,
+    /// true for services present before fallback limits were introduced
+    pub legacy_no_default_limits: bool,
+    /// whether fallback limits are enabled in containr.toml
+    pub fallback_limits_enabled: bool,
+    /// explicit, fallback, none, or legacy_none
+    pub memory_state: String,
+    /// explicit, fallback, none, or legacy_none
+    pub cpu_state: String,
+    /// explicit, fallback, none, or legacy_none
+    pub pids_state: String,
+    pub effective_memory_limit_mb: Option<u64>,
+    pub effective_cpu_limit: Option<f64>,
+    pub effective_pids_limit: Option<i64>,
+}
+
+impl ResourceLimitsResponse {
+    fn new(
+        resolution: &ResourceLimitResolution,
+        explicit_memory_bytes: Option<u64>,
+        explicit_cpu_limit: Option<f64>,
+        explicit_pids_limit: Option<i64>,
+        legacy_no_default_limits: bool,
+        runtime: &RuntimeConfig,
+    ) -> Self {
+        Self {
+            memory_limit_mb: explicit_memory_bytes
+                .map(|value| value / 1024 / 1024),
+            cpu_limit: explicit_cpu_limit,
+            pids_limit: explicit_pids_limit,
+            legacy_no_default_limits,
+            fallback_limits_enabled: runtime.fallback_limits_enabled,
+            memory_state: resolution.memory_source.as_str().to_string(),
+            cpu_state: resolution.cpu_source.as_str().to_string(),
+            pids_state: resolution.pids_source.as_str().to_string(),
+            effective_memory_limit_mb: resolution
+                .memory_limit_bytes
+                .map(|value| value / 1024 / 1024),
+            effective_cpu_limit: resolution.cpu_limit,
+            effective_pids_limit: resolution.pids_limit,
+        }
+    }
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -110,6 +164,7 @@ pub struct InventoryServiceResponse {
     pub cloudflare_domains: Vec<String>,
     pub default_urls: Vec<String>,
     pub schedule: Option<String>,
+    pub resource_limits: ResourceLimitsResponse,
     pub notes: Option<String>,
     pub port_mappings: Vec<PortMappingResponse>,
     pub public_http: bool,
@@ -173,6 +228,8 @@ pub struct ServiceSettingsServiceResponse {
     pub replicas: u32,
     pub memory_limit_mb: Option<u64>,
     pub cpu_limit: Option<f64>,
+    pub pids_limit: Option<i64>,
+    pub legacy_no_default_limits: bool,
     pub depends_on: Vec<String>,
     pub health_check: Option<HealthCheckResponse>,
     pub restart_policy: String,
@@ -371,6 +428,9 @@ pub struct UpdateServiceRequest {
     /// direct host-port exposure for a managed database or queue. absent
     /// leaves it unchanged; this field is not valid for app services.
     pub networking: Option<ManagedNetworkingRequest>,
+    /// resource limits for a managed database or queue. absent leaves them
+    /// unchanged; null inside this object clears that explicit limit.
+    pub resources: Option<ManagedResourcesRequest>,
 }
 
 /// direct host-port exposure settings for managed databases and queues.
@@ -387,6 +447,22 @@ pub struct ManagedNetworkingRequest {
     #[schema(value_type = Option<u16>)]
     pub proxy_external_port: Option<Option<u16>>,
     pub proxy_external_port_public: Option<bool>,
+}
+
+/// explicit resource limits for managed databases and queues. fields are
+/// tri-state: absent keeps the current value, null clears it, and a number
+/// sets it. cleared values then follow the service's legacy/fallback state.
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+pub struct ManagedResourcesRequest {
+    #[serde(default, deserialize_with = "deserialize_present")]
+    #[schema(value_type = Option<u64>)]
+    pub memory_limit_mb: Option<Option<u64>>,
+    #[serde(default, deserialize_with = "deserialize_present")]
+    #[schema(value_type = Option<f64>)]
+    pub cpu_limit: Option<Option<f64>>,
+    #[serde(default, deserialize_with = "deserialize_present")]
+    #[schema(value_type = Option<i64>)]
+    pub pids_limit: Option<Option<i64>>,
 }
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
@@ -475,6 +551,8 @@ pub struct ServiceRequest {
     pub replicas: Option<u32>,
     pub memory_limit_mb: Option<u64>,
     pub cpu_limit: Option<f64>,
+    /// explicit docker pids limit; -1 means unlimited. omitted/null leaves it unset
+    pub pids_limit: Option<i64>,
     pub depends_on: Option<Vec<String>>,
     pub health_check: Option<HealthCheckRequest>,
     pub restart_policy: Option<String>,
@@ -535,6 +613,8 @@ pub enum CreateServiceRequest {
         version: Option<String>,
         memory_limit_mb: Option<u64>,
         cpu_limit: Option<f64>,
+        /// explicit docker pids limit; managed databases receive no fallback pids limit
+        pids_limit: Option<i64>,
         group_id: Option<String>,
     },
     /// creates one project with several image-based services
@@ -628,8 +708,17 @@ impl InventoryServiceResponse {
     fn from_inventory(
         service: &ServiceInventoryItem,
         proxy: &ProxyConfig,
+        runtime: &RuntimeConfig,
     ) -> Self {
         let public_ip = proxy.public_ip.as_deref();
+        let resource_resolution = resolve_resource_limits(
+            service.memory_limit,
+            service.cpu_limit,
+            service.pids_limit,
+            service.legacy_no_default_limits,
+            runtime,
+            service.resource_kind != ServiceResourceKind::ManagedDatabase,
+        );
         Self {
             id: service.id.to_string(),
             group_id: service.group_id.map(|value| value.to_string()),
@@ -656,6 +745,14 @@ impl InventoryServiceResponse {
             cloudflare_domains: service.cloudflare_domains.clone(),
             default_urls: build_default_urls(service, proxy),
             schedule: service.schedule.clone(),
+            resource_limits: ResourceLimitsResponse::new(
+                &resource_resolution,
+                service.memory_limit,
+                service.cpu_limit,
+                service.pids_limit,
+                service.legacy_no_default_limits,
+                runtime,
+            ),
             notes: service.notes.clone(),
             port_mappings: service
                 .port_mappings
@@ -763,6 +860,7 @@ impl ServiceSvc {
                 version,
                 memory_limit_mb,
                 cpu_limit,
+                pids_limit,
                 group_id,
             } => {
                 self.create_template_service(
@@ -773,6 +871,7 @@ impl ServiceSvc {
                     version,
                     memory_limit_mb,
                     cpu_limit,
+                    pids_limit,
                     group_id,
                 )
                 .await?
@@ -809,7 +908,12 @@ impl ServiceSvc {
             },
         };
 
-        self.service_response(user_id, service_id, &config.proxy)
+        self.service_response(
+            user_id,
+            service_id,
+            &config.proxy,
+            &config.runtime,
+        )
     }
 
     pub async fn list_services(
@@ -829,7 +933,11 @@ impl ServiceSvc {
         Ok(inventory
             .iter()
             .map(|service| {
-                InventoryServiceResponse::from_inventory(service, &config.proxy)
+                InventoryServiceResponse::from_inventory(
+                    service,
+                    &config.proxy,
+                    &config.runtime,
+                )
             })
             .collect())
     }
@@ -840,7 +948,12 @@ impl ServiceSvc {
         service_id: Uuid,
     ) -> ApiResult<InventoryServiceResponse> {
         let config = self.state.config.read().await.clone();
-        self.service_response(user_id, service_id, &config.proxy)
+        self.service_response(
+            user_id,
+            service_id,
+            &config.proxy,
+            &config.runtime,
+        )
     }
 
     /// returns the real value of a (usually secret) environment variable.
@@ -1224,7 +1337,7 @@ impl ServiceSvc {
                         .await?;
                     }
                 }
-                self.service_response(user_id, service_id, &config.proxy)
+                self.service_response(user_id, service_id, &config.proxy, &config.runtime)
             }
             OwnedServiceRecord::ManagedQueue(mut queue) => {
                 if networking.proxy_external_port.is_some()
@@ -1262,7 +1375,84 @@ impl ServiceSvc {
                         .await?;
                     }
                 }
-                self.service_response(user_id, service_id, &config.proxy)
+                self.service_response(user_id, service_id, &config.proxy, &config.runtime)
+            }
+        }
+    }
+
+    /// applies explicit resource limit changes to a managed database or
+    /// queue. running services are recreated because docker resource limits
+    /// cannot be edited in place.
+    async fn update_managed_resources(
+        &self,
+        user_id: Uuid,
+        service_id: Uuid,
+        resources: ManagedResourcesRequest,
+    ) -> ApiResult<InventoryServiceResponse> {
+        let config = self.state.config.read().await.clone();
+        match resolve_owned_service_record(&self.state, user_id, service_id)? {
+            OwnedServiceRecord::App { .. } => Err(bad_request(
+                "app services configure resources with service memory_limit_mb, cpu_limit and pids_limit",
+            )),
+            OwnedServiceRecord::ManagedDatabase(mut database) => {
+                let changed = apply_managed_resources(
+                    &resources,
+                    &mut database.memory_limit,
+                    &mut database.cpu_limit,
+                    &mut database.pids_limit,
+                )?;
+                if changed {
+                    if database.memory_limit.is_some()
+                        || database.cpu_limit.is_some()
+                        || database.pids_limit.is_some()
+                    {
+                        database.legacy_no_default_limits = false;
+                    }
+                    database.updated_at = Utc::now();
+                    self.state
+                        .db
+                        .save_managed_database(&database)
+                        .map_err(internal_error)?;
+                    if database.status == ServiceStatus::Running {
+                        run_database_action(
+                            &self.state,
+                            ServiceAction::Restart,
+                            &mut database,
+                        )
+                        .await?;
+                    }
+                }
+                self.service_response(user_id, service_id, &config.proxy, &config.runtime)
+            }
+            OwnedServiceRecord::ManagedQueue(mut queue) => {
+                let changed = apply_managed_resources(
+                    &resources,
+                    &mut queue.memory_limit,
+                    &mut queue.cpu_limit,
+                    &mut queue.pids_limit,
+                )?;
+                if changed {
+                    if queue.memory_limit.is_some()
+                        || queue.cpu_limit.is_some()
+                        || queue.pids_limit.is_some()
+                    {
+                        queue.legacy_no_default_limits = false;
+                    }
+                    queue.updated_at = Utc::now();
+                    self.state
+                        .db
+                        .save_managed_queue(&queue)
+                        .map_err(internal_error)?;
+                    if queue.status == ServiceStatus::Running {
+                        run_queue_action(
+                            &self.state,
+                            ServiceAction::Restart,
+                            &mut queue,
+                        )
+                        .await?;
+                    }
+                }
+                self.service_response(user_id, service_id, &config.proxy, &config.runtime)
             }
         }
     }
@@ -1273,6 +1463,23 @@ impl ServiceSvc {
         service_id: Uuid,
         req: UpdateServiceRequest,
     ) -> ApiResult<InventoryServiceResponse> {
+        if let Some(resources) = req.resources.clone() {
+            if req.networking.is_some()
+                || req.github_url.is_some()
+                || req.branch.is_some()
+                || req.env_vars.is_some()
+                || req.rollout_strategy.is_some()
+                || req.auto_deploy.is_some()
+                || req.service.is_some()
+            {
+                return Err(bad_request(
+                    "managed resources must be updated in their own request",
+                ));
+            }
+            return self
+                .update_managed_resources(user_id, service_id, resources)
+                .await;
+        }
         if let Some(networking) = req.networking.clone() {
             if req.github_url.is_some()
                 || req.branch.is_some()
@@ -1333,7 +1540,12 @@ impl ServiceSvc {
             }
         }
 
-        self.service_response(user_id, updated_service.id, &config.proxy)
+        self.service_response(
+            user_id,
+            updated_service.id,
+            &config.proxy,
+            &config.runtime,
+        )
     }
 
     pub async fn get_service_logs(
@@ -1465,7 +1677,12 @@ impl ServiceSvc {
             }
         }
 
-        self.service_response(user_id, service_id, &config.proxy)
+        self.service_response(
+            user_id,
+            service_id,
+            &config.proxy,
+            &config.runtime,
+        )
     }
 
     pub async fn delete_service(
@@ -1976,6 +2193,7 @@ impl ServiceSvc {
         version: Option<String>,
         memory_limit_mb: Option<u64>,
         cpu_limit: Option<f64>,
+        pids_limit: Option<i64>,
         group_id: Option<String>,
     ) -> ApiResult<Uuid> {
         if name.is_empty() || name.len() > 64 {
@@ -2009,11 +2227,12 @@ impl ServiceSvc {
                 queue.version = version;
             }
             if let Some(memory_limit_mb) = memory_limit_mb {
-                queue.memory_limit = memory_limit_mb * 1024 * 1024;
+                queue.memory_limit = Some(memory_limit_mb * 1024 * 1024);
             }
             if let Some(cpu_limit) = cpu_limit {
-                queue.cpu_limit = cpu_limit;
+                queue.cpu_limit = Some(cpu_limit);
             }
+            queue.pids_limit = pids_limit;
             queue.group_id =
                 resolve_group_id(&self.state, user_id, group_id.as_deref())?;
 
@@ -2054,11 +2273,12 @@ impl ServiceSvc {
             database.version = version;
         }
         if let Some(memory_limit_mb) = memory_limit_mb {
-            database.memory_limit = memory_limit_mb * 1024 * 1024;
+            database.memory_limit = Some(memory_limit_mb * 1024 * 1024);
         }
         if let Some(cpu_limit) = cpu_limit {
-            database.cpu_limit = cpu_limit;
+            database.cpu_limit = Some(cpu_limit);
         }
+        database.pids_limit = pids_limit;
         database.group_id =
             resolve_group_id(&self.state, user_id, group_id.as_deref())?;
         mark_database_starting(&mut database);
@@ -2417,7 +2637,12 @@ impl ServiceSvc {
             }
         }
 
-        self.service_response(user_id, service_id, &config.proxy)
+        self.service_response(
+            user_id,
+            service_id,
+            &config.proxy,
+            &config.runtime,
+        )
     }
 
     /// queues a deployment that builds only this service from an extracted
@@ -2566,6 +2791,7 @@ impl ServiceSvc {
         user_id: Uuid,
         service_id: Uuid,
         proxy: &ProxyConfig,
+        runtime: &RuntimeConfig,
     ) -> ApiResult<InventoryServiceResponse> {
         let inventory = self
             .state
@@ -2581,7 +2807,9 @@ impl ServiceSvc {
                 )
             })?;
 
-        Ok(InventoryServiceResponse::from_inventory(&inventory, proxy))
+        Ok(InventoryServiceResponse::from_inventory(
+            &inventory, proxy, runtime,
+        ))
     }
 }
 
@@ -3037,6 +3265,8 @@ fn service_settings_service_response(
         replicas: service.replicas,
         memory_limit_mb: service.memory_limit.map(|value| value / 1024 / 1024),
         cpu_limit: service.cpu_limit,
+        pids_limit: service.pids_limit,
+        legacy_no_default_limits: service.legacy_no_default_limits,
         depends_on: service.depends_on.clone(),
         health_check: service.health_check.as_ref().map(|health_check| {
             HealthCheckResponse {
@@ -3144,6 +3374,7 @@ fn service_request_from_model(service: &ContainerService) -> ServiceRequest {
         replicas: Some(service.replicas),
         memory_limit_mb: service.memory_limit.map(|value| value / 1024 / 1024),
         cpu_limit: service.cpu_limit,
+        pids_limit: service.pids_limit,
         depends_on: if service.depends_on.is_empty() {
             None
         } else {
@@ -3631,6 +3862,37 @@ fn resolve_port_mappings(
     }
 
     Ok(mappings)
+}
+
+fn validate_pids_limit(value: Option<i64>) -> ApiResult<Option<i64>> {
+    if let Some(limit) = value {
+        if limit == 0 || limit < -1 {
+            return Err(bad_request(
+                "pids_limit must be positive, or -1 for unlimited",
+            ));
+        }
+    }
+    Ok(value)
+}
+
+/// applies tri-state managed resource updates; true when anything changed
+fn apply_managed_resources(
+    request: &ManagedResourcesRequest,
+    memory_limit: &mut Option<u64>,
+    cpu_limit: &mut Option<f64>,
+    pids_limit: &mut Option<i64>,
+) -> ApiResult<bool> {
+    let before = (*memory_limit, *cpu_limit, *pids_limit);
+    if let Some(value) = request.memory_limit_mb {
+        *memory_limit = value.map(|limit| limit * 1024 * 1024);
+    }
+    if let Some(value) = request.cpu_limit {
+        *cpu_limit = value;
+    }
+    if let Some(value) = request.pids_limit {
+        *pids_limit = validate_pids_limit(value)?;
+    }
+    Ok(before != (*memory_limit, *cpu_limit, *pids_limit))
 }
 
 /// resolves one managed external port. changing or clearing a port resets
@@ -4438,6 +4700,13 @@ fn build_services(
         service.replicas = request.replicas.unwrap_or(1);
         service.memory_limit = request.memory_limit_mb.map(|m| m * 1024 * 1024);
         service.cpu_limit = request.cpu_limit;
+        service.pids_limit = validate_pids_limit(request.pids_limit)?;
+        if service.memory_limit.is_some()
+            || service.cpu_limit.is_some()
+            || service.pids_limit.is_some()
+        {
+            service.legacy_no_default_limits = false;
+        }
         service.depends_on = request.depends_on.unwrap_or_default();
         service.registry_auth = build_service_registry_auth(
             config,
@@ -6726,6 +6995,10 @@ mod services_test {
             http_only_domains: Vec::new(),
             cloudflare_domains: Vec::new(),
             schedule: None,
+            memory_limit: None,
+            cpu_limit: None,
+            pids_limit: None,
+            legacy_no_default_limits: false,
             notes: None,
             port_mappings: Vec::new(),
             public_http,

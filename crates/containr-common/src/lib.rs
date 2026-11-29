@@ -8,6 +8,7 @@ pub mod error;
 pub mod git_url;
 pub mod managed_services;
 pub mod models;
+pub mod resource_limits;
 pub mod scrub;
 pub mod service_inventory;
 

@@ -574,6 +574,13 @@ pub struct ContainerService {
     pub memory_limit: Option<u64>,
     #[serde(default)]
     pub cpu_limit: Option<f64>,
+    /// explicit docker pids limit; -1 means unlimited
+    #[serde(default)]
+    pub pids_limit: Option<i64>,
+    /// pre-upgrade services are grandfathered out of fallback limits. when
+    /// old serialized snapshots omit the field, treat them as legacy.
+    #[serde(default = "default_legacy_no_default_limits")]
+    pub legacy_no_default_limits: bool,
     #[serde(default)]
     pub depends_on: Vec<String>,
     #[serde(default)]
@@ -634,6 +641,10 @@ fn default_replicas() -> u32 {
     1
 }
 
+fn default_legacy_no_default_limits() -> bool {
+    true
+}
+
 impl ContainerService {
     /// creates a new container service with default values
     pub fn new(app_id: Uuid, name: String, image: String, port: u16) -> Self {
@@ -650,6 +661,8 @@ impl ContainerService {
             replicas: 1,
             memory_limit: None,
             cpu_limit: None,
+            pids_limit: None,
+            legacy_no_default_limits: false,
             depends_on: Vec::new(),
             health_check: None,
             restart_policy: RestartPolicy::default(),
