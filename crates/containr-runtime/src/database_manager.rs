@@ -173,7 +173,11 @@ impl DatabaseManager {
                 maximum_retry_count: None,
             }),
             network_mode: Some(network_name.clone()),
-            port_bindings: Self::build_port_bindings(db.port, db.external_port),
+            port_bindings: Self::build_port_bindings(
+                db.port,
+                db.external_port,
+                db.external_port_public,
+            ),
             ..Default::default()
         };
 
@@ -469,6 +473,7 @@ impl DatabaseManager {
             port_bindings: Self::build_port_bindings(
                 POSTGRES_PROXY_PORT,
                 db.proxy_external_port,
+                db.proxy_external_port_public,
             ),
             ..Default::default()
         };
@@ -667,12 +672,16 @@ impl DatabaseManager {
     fn build_port_bindings(
         container_port: u16,
         host_port: Option<u16>,
+        public: bool,
     ) -> Option<HashMap<String, Option<Vec<PortBinding>>>> {
         host_port.map(|value| {
             HashMap::from([(
                 format!("{}/tcp", container_port),
                 Some(vec![PortBinding {
-                    host_ip: Some("127.0.0.1".to_string()),
+                    host_ip: Some(
+                        if public { "0.0.0.0" } else { "127.0.0.1" }
+                            .to_string(),
+                    ),
                     host_port: Some(value.to_string()),
                 }]),
             )])
@@ -941,6 +950,28 @@ mod tests {
         db.proxy_enabled = true;
         db.pitr_enabled = true;
         db
+    }
+
+    #[test]
+    fn port_bindings_follow_public_flag() {
+        let private =
+            DatabaseManager::build_port_bindings(5432, Some(15432), false)
+                .expect("private binding");
+        let public =
+            DatabaseManager::build_port_bindings(5432, Some(15432), true)
+                .expect("public binding");
+        assert_eq!(
+            private["5432/tcp"].as_ref().expect("binding")[0]
+                .host_ip
+                .as_deref(),
+            Some("127.0.0.1")
+        );
+        assert_eq!(
+            public["5432/tcp"].as_ref().expect("binding")[0]
+                .host_ip
+                .as_deref(),
+            Some("0.0.0.0")
+        );
     }
 
     #[test]

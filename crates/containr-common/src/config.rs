@@ -46,11 +46,11 @@ impl Default for RuntimeConfig {
 }
 
 fn default_runtime_memory_limit_mb() -> u64 {
-    512
+    2048
 }
 
 fn default_runtime_cpu_limit() -> f64 {
-    1.0
+    2.0
 }
 
 fn default_runtime_pids_limit() -> i64 {

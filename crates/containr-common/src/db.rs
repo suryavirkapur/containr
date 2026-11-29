@@ -366,6 +366,10 @@ impl Database {
         self.store.get_managed_database(id)
     }
 
+    pub fn list_managed_databases(&self) -> Result<Vec<ManagedDatabase>> {
+        self.store.list_managed_databases()
+    }
+
     pub fn list_managed_databases_by_owner(
         &self,
         owner_id: Uuid,
@@ -383,6 +387,10 @@ impl Database {
 
     pub fn get_managed_queue(&self, id: Uuid) -> Result<Option<ManagedQueue>> {
         self.store.get_managed_queue(id)
+    }
+
+    pub fn list_managed_queues(&self) -> Result<Vec<ManagedQueue>> {
+        self.store.list_managed_queues()
     }
 
     pub fn list_managed_queues_by_owner(
@@ -613,8 +621,10 @@ impl Database {
                     internal_host: Some(svc.name.clone()),
                     port: if svc.port == 0 { None } else { Some(svc.port) },
                     external_port: None,
+                    external_port_public: false,
                     proxy_port: None,
                     proxy_external_port: None,
+                    proxy_external_port_public: false,
                     connection_string: None,
                     proxy_connection_string: None,
                     domains: svc.custom_domains(),
@@ -657,8 +667,10 @@ impl Database {
                 internal_host: Some(db.normalized_internal_host()),
                 port: Some(db.port),
                 external_port: db.external_port,
+                external_port_public: db.external_port_public,
                 proxy_port: db.proxy_port(),
                 proxy_external_port: db.proxy_external_port,
+                proxy_external_port_public: db.proxy_external_port_public,
                 connection_string: Some(db.connection_string()),
                 proxy_connection_string: db.proxy_connection_string(),
                 domains: Vec::new(),
@@ -707,8 +719,10 @@ impl Database {
                 internal_host: Some(queue.normalized_internal_host()),
                 port: Some(queue.port),
                 external_port: queue.external_port,
+                external_port_public: queue.external_port_public,
                 proxy_port: None,
                 proxy_external_port: None,
+                proxy_external_port_public: false,
                 connection_string: Some(queue.connection_string()),
                 proxy_connection_string: None,
                 domains: Vec::new(),
@@ -1732,9 +1746,9 @@ impl SqliteDatabase {
     fn save_managed_database(&self, db: &ManagedDatabase) -> Result<()> {
         self.run(async {
             sqlx::query(
-                r#"INSERT INTO managed_databases (id, owner_id, group_id, name, db_type, version, container_id, volume_name, host_data_path, internal_host, port, external_port, pitr_enabled, pitr_last_base_backup_at, pitr_last_base_backup_label, proxy_enabled, proxy_external_port, credentials, memory_limit, cpu_limit, status, created_at, updated_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                   ON CONFLICT(id) DO UPDATE SET owner_id=excluded.owner_id, group_id=excluded.group_id, name=excluded.name, db_type=excluded.db_type, version=excluded.version, container_id=excluded.container_id, volume_name=excluded.volume_name, host_data_path=excluded.host_data_path, internal_host=excluded.internal_host, port=excluded.port, external_port=excluded.external_port, pitr_enabled=excluded.pitr_enabled, pitr_last_base_backup_at=excluded.pitr_last_base_backup_at, pitr_last_base_backup_label=excluded.pitr_last_base_backup_label, proxy_enabled=excluded.proxy_enabled, proxy_external_port=excluded.proxy_external_port, credentials=excluded.credentials, memory_limit=excluded.memory_limit, cpu_limit=excluded.cpu_limit, status=excluded.status, created_at=excluded.created_at, updated_at=excluded.updated_at"#
+                r#"INSERT INTO managed_databases (id, owner_id, group_id, name, db_type, version, container_id, volume_name, host_data_path, internal_host, port, external_port, external_port_public, pitr_enabled, pitr_last_base_backup_at, pitr_last_base_backup_label, proxy_enabled, proxy_external_port, proxy_external_port_public, credentials, memory_limit, cpu_limit, status, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(id) DO UPDATE SET owner_id=excluded.owner_id, group_id=excluded.group_id, name=excluded.name, db_type=excluded.db_type, version=excluded.version, container_id=excluded.container_id, volume_name=excluded.volume_name, host_data_path=excluded.host_data_path, internal_host=excluded.internal_host, port=excluded.port, external_port=excluded.external_port, external_port_public=excluded.external_port_public, pitr_enabled=excluded.pitr_enabled, pitr_last_base_backup_at=excluded.pitr_last_base_backup_at, pitr_last_base_backup_label=excluded.pitr_last_base_backup_label, proxy_enabled=excluded.proxy_enabled, proxy_external_port=excluded.proxy_external_port, proxy_external_port_public=excluded.proxy_external_port_public, credentials=excluded.credentials, memory_limit=excluded.memory_limit, cpu_limit=excluded.cpu_limit, status=excluded.status, created_at=excluded.created_at, updated_at=excluded.updated_at"#
             )
             .bind(db.id.to_string())
             .bind(db.owner_id.to_string())
@@ -1748,11 +1762,13 @@ impl SqliteDatabase {
             .bind(&db.internal_host)
             .bind(db.port as i64)
             .bind(db.external_port.map(|p| p as i64))
+            .bind(if db.external_port_public { 1 } else { 0 })
             .bind(if db.pitr_enabled { 1 } else { 0 })
             .bind(db.pitr_last_base_backup_at.map(|t| t.to_rfc3339()))
             .bind(&db.pitr_last_base_backup_label)
             .bind(if db.proxy_enabled { 1 } else { 0 })
             .bind(db.proxy_external_port.map(|p| p as i64))
+            .bind(if db.proxy_external_port_public { 1 } else { 0 })
             .bind(serde_json::to_string(&db.credentials)?)
             .bind(db.memory_limit.to_string())
             .bind(db.cpu_limit.to_string())
@@ -1776,6 +1792,24 @@ impl SqliteDatabase {
                     .await
                     .map_err(Error::from)?;
             row_to_managed_database(row.as_ref())
+        })
+    }
+
+    fn list_managed_databases(&self) -> Result<Vec<ManagedDatabase>> {
+        self.run(async {
+            let rows = sqlx::query(
+                "SELECT * FROM managed_databases ORDER BY created_at DESC",
+            )
+            .fetch_all(&self.pool)
+            .await
+            .map_err(Error::from)?;
+            let mut dbs = Vec::new();
+            for row in rows {
+                if let Some(d) = row_to_managed_database(Some(&row))? {
+                    dbs.push(d);
+                }
+            }
+            Ok(dbs)
         })
     }
 
@@ -1812,9 +1846,9 @@ impl SqliteDatabase {
     fn save_managed_queue(&self, q: &ManagedQueue) -> Result<()> {
         self.run(async {
             sqlx::query(
-                r#"INSERT INTO managed_queues (id, owner_id, group_id, name, queue_type, version, container_id, volume_name, host_data_path, internal_host, port, external_port, credentials, memory_limit, cpu_limit, status, created_at, updated_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                   ON CONFLICT(id) DO UPDATE SET owner_id=excluded.owner_id, group_id=excluded.group_id, name=excluded.name, queue_type=excluded.queue_type, version=excluded.version, container_id=excluded.container_id, volume_name=excluded.volume_name, host_data_path=excluded.host_data_path, internal_host=excluded.internal_host, port=excluded.port, external_port=excluded.external_port, credentials=excluded.credentials, memory_limit=excluded.memory_limit, cpu_limit=excluded.cpu_limit, status=excluded.status, created_at=excluded.created_at, updated_at=excluded.updated_at"#
+                r#"INSERT INTO managed_queues (id, owner_id, group_id, name, queue_type, version, container_id, volume_name, host_data_path, internal_host, port, external_port, external_port_public, credentials, memory_limit, cpu_limit, status, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(id) DO UPDATE SET owner_id=excluded.owner_id, group_id=excluded.group_id, name=excluded.name, queue_type=excluded.queue_type, version=excluded.version, container_id=excluded.container_id, volume_name=excluded.volume_name, host_data_path=excluded.host_data_path, internal_host=excluded.internal_host, port=excluded.port, external_port=excluded.external_port, external_port_public=excluded.external_port_public, credentials=excluded.credentials, memory_limit=excluded.memory_limit, cpu_limit=excluded.cpu_limit, status=excluded.status, created_at=excluded.created_at, updated_at=excluded.updated_at"#
             )
             .bind(q.id.to_string())
             .bind(q.owner_id.to_string())
@@ -1828,6 +1862,7 @@ impl SqliteDatabase {
             .bind(&q.internal_host)
             .bind(q.port as i64)
             .bind(q.external_port.map(|p| p as i64))
+            .bind(if q.external_port_public { 1 } else { 0 })
             .bind(serde_json::to_string(&q.credentials)?)
             .bind(q.memory_limit.to_string())
             .bind(q.cpu_limit.to_string())
@@ -1847,6 +1882,24 @@ impl SqliteDatabase {
                 .await
                 .map_err(Error::from)?;
             row_to_managed_queue(row.as_ref())
+        })
+    }
+
+    fn list_managed_queues(&self) -> Result<Vec<ManagedQueue>> {
+        self.run(async {
+            let rows = sqlx::query(
+                "SELECT * FROM managed_queues ORDER BY created_at DESC",
+            )
+            .fetch_all(&self.pool)
+            .await
+            .map_err(Error::from)?;
+            let mut qs = Vec::new();
+            for row in rows {
+                if let Some(q) = row_to_managed_queue(Some(&row))? {
+                    qs.push(q);
+                }
+            }
+            Ok(qs)
         })
     }
 
@@ -2883,6 +2936,10 @@ fn row_to_managed_database(
         internal_host: row.try_get("internal_host").map_err(Error::from)?,
         port: row.try_get::<i64, _>("port").map_err(Error::from)? as u16,
         external_port: external_port.map(|p| p as u16),
+        external_port_public: row
+            .try_get::<i32, _>("external_port_public")
+            .map_err(Error::from)?
+            != 0,
         pitr_enabled: row
             .try_get::<i32, _>("pitr_enabled")
             .map_err(Error::from)?
@@ -2898,6 +2955,10 @@ fn row_to_managed_database(
             .map_err(Error::from)?
             != 0,
         proxy_external_port: proxy_external_port.map(|p| p as u16),
+        proxy_external_port_public: row
+            .try_get::<i32, _>("proxy_external_port_public")
+            .map_err(Error::from)?
+            != 0,
         credentials: serde_json::from_str(&credentials).unwrap_or_else(|_| {
             DatabaseCredentials {
                 username: "".to_string(),
@@ -2959,6 +3020,10 @@ fn row_to_managed_queue(
         internal_host: row.try_get("internal_host").map_err(Error::from)?,
         port: row.try_get::<i64, _>("port").map_err(Error::from)? as u16,
         external_port: external_port.map(|p| p as u16),
+        external_port_public: row
+            .try_get::<i32, _>("external_port_public")
+            .map_err(Error::from)?
+            != 0,
         credentials: serde_json::from_str(&credentials).unwrap_or_else(|_| {
             QueueCredentials {
                 username: "".to_string(),
@@ -3270,6 +3335,7 @@ mod tests {
             host_port: 5353,
             container_port: 53,
             protocol: PortProtocol::Udp,
+            public: true,
         }];
         service.mounts = vec![crate::models::ServiceMount {
             name: "sock".to_string(),
@@ -3298,8 +3364,100 @@ mod tests {
             .expect("inventory item");
         assert_eq!(inventory.notes.as_deref(), Some("hello"));
         assert_eq!(inventory.port_mappings.len(), 1);
+        assert!(inventory.port_mappings[0].public);
 
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn public_port_migration_marks_existing_publications() {
+        let (db, dir) = open_temp_db();
+        let mut app = seed_app(&db);
+        app.services[0].port_mappings.clear();
+        db.save_app(&app).expect("save app");
+        let owner = app.owner_id;
+        let mut database = crate::managed_services::ManagedDatabase::new(
+            owner,
+            "db".to_string(),
+            crate::managed_services::DatabaseType::Postgresql,
+        );
+        database.external_port = Some(15432);
+        database.proxy_external_port = Some(16432);
+        db.save_managed_database(&database).expect("save database");
+        let mut queue = crate::managed_services::ManagedQueue::new(
+            owner,
+            "queue".to_string(),
+            crate::managed_services::QueueType::Rabbitmq,
+        );
+        queue.external_port = Some(15672);
+        db.save_managed_queue(&queue).expect("save queue");
+
+        // rows written before the flag existed have no `public` property in
+        // the json mapping and zero in the new managed columns
+        let legacy_mapping =
+            r#"[{"host_port":18080,"container_port":80,"protocol":"tcp"}]"#
+                .to_string();
+        db.store
+            .run(async {
+                sqlx::query(
+                    "UPDATE services SET port_mappings = ? WHERE id = ?",
+                )
+                .bind(&legacy_mapping)
+                .bind(app.services[0].id.to_string())
+                .execute(&db.store.pool)
+                .await
+                .map_err(Error::from)?;
+                let migration =
+                    include_str!("../migrations/009_public_port_flags.sql");
+                let without_comments = migration
+                    .lines()
+                    .filter(|line| !line.trim_start().starts_with("--"))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let statements = without_comments
+                    .split(';')
+                    .map(str::trim)
+                    .filter(|statement| statement.starts_with("update "))
+                    .map(ToOwned::to_owned)
+                    .collect::<Vec<_>>();
+                for statement in statements {
+                    sqlx::query(sqlx::AssertSqlSafe(statement))
+                        .execute(&db.store.pool)
+                        .await
+                        .map_err(Error::from)?;
+                }
+                Ok(())
+            })
+            .expect("run port migration updates");
+
+        let service = db
+            .get_service(app.services[0].id)
+            .expect("get service")
+            .expect("service");
+        assert_eq!(service.port_mappings.len(), 1);
+        assert!(service.port_mappings[0].public);
+        let database = db
+            .get_managed_database(database.id)
+            .expect("get database")
+            .expect("database");
+        assert!(database.external_port_public);
+        assert!(database.proxy_external_port_public);
+        let queue = db
+            .get_managed_queue(queue.id)
+            .expect("get queue")
+            .expect("queue");
+        assert!(queue.external_port_public);
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn missing_mapping_public_marker_is_legacy_public() {
+        let mapping: crate::models::PortMapping = serde_json::from_str(
+            r#"{"host_port":18080,"container_port":80,"protocol":"tcp"}"#,
+        )
+        .expect("legacy mapping");
+        assert!(mapping.public);
     }
 
     #[test]

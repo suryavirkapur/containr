@@ -207,6 +207,7 @@ pub fn service_port_mappings(
             host_port: mapping.host_port,
             container_port: mapping.container_port,
             protocol: mapping.protocol.as_str().to_string(),
+            public: mapping.public,
         })
         .collect()
 }
@@ -360,6 +361,7 @@ mod tests {
             host_port: 5353,
             container_port: 53,
             protocol: PortProtocol::Udp,
+            public: false,
         }];
         let first = service_port_mappings(&service, 0);
         assert_eq!(first.len(), 1);

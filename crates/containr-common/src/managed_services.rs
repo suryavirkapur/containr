@@ -303,6 +303,9 @@ pub struct ManagedDatabase {
     pub port: u16,
     /// external port for host exposure (if enabled)
     pub external_port: Option<u16>,
+    /// publish the external port on all host interfaces instead of loopback
+    #[serde(default)]
+    pub external_port_public: bool,
     #[serde(default)]
     pub pitr_enabled: bool,
     #[serde(default)]
@@ -313,6 +316,9 @@ pub struct ManagedDatabase {
     pub proxy_enabled: bool,
     #[serde(default)]
     pub proxy_external_port: Option<u16>,
+    /// publish the proxy external port on all host interfaces
+    #[serde(default)]
+    pub proxy_external_port_public: bool,
     pub credentials: DatabaseCredentials,
     pub memory_limit: u64,
     pub cpu_limit: f64,
@@ -339,11 +345,13 @@ impl ManagedDatabase {
             internal_host: format!("db-{}", id),
             port: db_type.default_port(),
             external_port: None,
+            external_port_public: false,
             pitr_enabled: false,
             pitr_last_base_backup_at: None,
             pitr_last_base_backup_label: None,
             proxy_enabled: false,
             proxy_external_port: None,
+            proxy_external_port_public: false,
             credentials: DatabaseCredentials::generate(db_type),
             memory_limit: db_type.default_memory_limit(),
             cpu_limit: db_type.default_cpu_limit(),
@@ -635,6 +643,9 @@ pub struct ManagedQueue {
     pub port: u16,
     #[serde(default)]
     pub external_port: Option<u16>,
+    /// publish the external port on all host interfaces instead of loopback
+    #[serde(default)]
+    pub external_port_public: bool,
     pub credentials: QueueCredentials,
     pub memory_limit: u64,
     pub cpu_limit: f64,
@@ -661,6 +672,7 @@ impl ManagedQueue {
             internal_host: format!("queue-{}", id),
             port: queue_type.default_port(),
             external_port: None,
+            external_port_public: false,
             credentials: QueueCredentials::generate(queue_type),
             memory_limit: queue_type.default_memory_limit(),
             cpu_limit: queue_type.default_cpu_limit(),

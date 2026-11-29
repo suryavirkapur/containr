@@ -349,6 +349,16 @@ pub struct PortMapping {
     pub container_port: u16,
     #[serde(default)]
     pub protocol: PortProtocol,
+    /// publish on all host interfaces instead of loopback only. stored rows
+    /// written before this flag existed default to public because docker
+    /// published them on `0.0.0.0`; api-created mappings always set it.
+    #[serde(default = "legacy_port_mapping_public")]
+    pub public: bool,
+}
+
+/// missing `public` markers in stored json describe pre-hardening rows
+fn legacy_port_mapping_public() -> bool {
+    true
 }
 
 /// what an api token may do

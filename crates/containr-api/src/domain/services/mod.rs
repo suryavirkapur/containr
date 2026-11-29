@@ -95,8 +95,12 @@ pub struct InventoryServiceResponse {
     pub internal_host: Option<String>,
     pub port: Option<u16>,
     pub external_port: Option<u16>,
+    /// whether the external host port is reachable from other machines
+    pub external_port_public: bool,
     pub proxy_port: Option<u16>,
     pub proxy_external_port: Option<u16>,
+    /// whether the proxy host port is reachable from other machines
+    pub proxy_external_port_public: bool,
     pub public_ip: Option<String>,
     pub connection_string: Option<String>,
     pub proxy_connection_string: Option<String>,
@@ -215,6 +219,8 @@ pub struct PortMappingResponse {
     pub container_port: u16,
     /// "tcp" or "udp"
     pub protocol: String,
+    /// true when reachable from other machines; false is loopback-only
+    pub public: bool,
 }
 
 impl From<&PortMapping> for PortMappingResponse {
@@ -223,6 +229,7 @@ impl From<&PortMapping> for PortMappingResponse {
             host_port: mapping.host_port,
             container_port: mapping.container_port,
             protocol: mapping.protocol.as_str().to_string(),
+            public: mapping.public,
         }
     }
 }
@@ -233,6 +240,8 @@ pub struct PortMappingRequest {
     pub container_port: u16,
     /// "tcp" (default) or "udp"
     pub protocol: Option<String>,
+    /// publish on all host interfaces. omitted/false means loopback-only.
+    pub public: Option<bool>,
 }
 
 #[derive(Debug, Clone, Deserialize, ToSchema)]
@@ -359,6 +368,25 @@ pub struct UpdateServiceRequest {
     pub rollout_strategy: Option<String>,
     pub auto_deploy: Option<AutoDeploySettingsRequest>,
     pub service: Option<ServiceRequest>,
+    /// direct host-port exposure for a managed database or queue. absent
+    /// leaves it unchanged; this field is not valid for app services.
+    pub networking: Option<ManagedNetworkingRequest>,
+}
+
+/// direct host-port exposure settings for managed databases and queues.
+/// port fields use tri-state semantics: absent keeps the current port, null
+/// unpublishes it, and a number publishes that host port. newly published
+/// ports are loopback-only unless the matching public flag is set to true.
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+pub struct ManagedNetworkingRequest {
+    #[serde(default, deserialize_with = "deserialize_present")]
+    #[schema(value_type = Option<u16>)]
+    pub external_port: Option<Option<u16>>,
+    pub external_port_public: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_present")]
+    #[schema(value_type = Option<u16>)]
+    pub proxy_external_port: Option<Option<u16>>,
+    pub proxy_external_port_public: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
@@ -616,8 +644,10 @@ impl InventoryServiceResponse {
             internal_host: service.internal_host.clone(),
             port: service.port,
             external_port: service.external_port,
+            external_port_public: service.external_port_public,
             proxy_port: service.proxy_port,
             proxy_external_port: service.proxy_external_port,
+            proxy_external_port_public: service.proxy_external_port_public,
             public_ip: normalize_public_ip(public_ip),
             connection_string: service.connection_string.clone(),
             proxy_connection_string: service.proxy_connection_string.clone(),
@@ -1126,12 +1156,139 @@ impl ServiceSvc {
         })
     }
 
+    /// applies direct host-port exposure changes for managed databases and
+    /// queues. running services are recreated immediately because docker port
+    /// bindings cannot be edited in place.
+    async fn update_managed_networking(
+        &self,
+        user_id: Uuid,
+        service_id: Uuid,
+        networking: ManagedNetworkingRequest,
+    ) -> ApiResult<InventoryServiceResponse> {
+        let config = self.state.config.read().await.clone();
+        match resolve_owned_service_record(&self.state, user_id, service_id)? {
+            OwnedServiceRecord::App { .. } => Err(bad_request(
+                "app services configure direct ports with service.port_mappings",
+            )),
+            OwnedServiceRecord::ManagedDatabase(mut database) => {
+                if database.db_type != DatabaseType::Postgresql
+                    && networking.proxy_external_port.is_some()
+                {
+                    return Err(bad_request(
+                        "only postgresql databases have a proxy port",
+                    ));
+                }
+                let old_ports = (
+                    database.external_port,
+                    database.external_port_public,
+                    database.proxy_external_port,
+                    database.proxy_external_port_public,
+                );
+                apply_managed_port(
+                    networking.external_port,
+                    networking.external_port_public,
+                    &mut database.external_port,
+                    &mut database.external_port_public,
+                )?;
+                apply_managed_port(
+                    networking.proxy_external_port,
+                    networking.proxy_external_port_public,
+                    &mut database.proxy_external_port,
+                    &mut database.proxy_external_port_public,
+                )?;
+                validate_managed_networking(
+                    &self.state,
+                    &config,
+                    database.id,
+                    database.external_port,
+                    database.proxy_external_port,
+                )?;
+                let new_ports = (
+                    database.external_port,
+                    database.external_port_public,
+                    database.proxy_external_port,
+                    database.proxy_external_port_public,
+                );
+                if new_ports != old_ports {
+                    database.updated_at = Utc::now();
+                    self.state
+                        .db
+                        .save_managed_database(&database)
+                        .map_err(internal_error)?;
+                    if database.status == ServiceStatus::Running {
+                        run_database_action(
+                            &self.state,
+                            ServiceAction::Restart,
+                            &mut database,
+                        )
+                        .await?;
+                    }
+                }
+                self.service_response(user_id, service_id, &config.proxy)
+            }
+            OwnedServiceRecord::ManagedQueue(mut queue) => {
+                if networking.proxy_external_port.is_some()
+                    || networking.proxy_external_port_public.is_some()
+                {
+                    return Err(bad_request("queues do not have a proxy port"));
+                }
+                let old_ports = (queue.external_port, queue.external_port_public);
+                apply_managed_port(
+                    networking.external_port,
+                    networking.external_port_public,
+                    &mut queue.external_port,
+                    &mut queue.external_port_public,
+                )?;
+                validate_managed_networking(
+                    &self.state,
+                    &config,
+                    queue.id,
+                    queue.external_port,
+                    None,
+                )?;
+                let new_ports = (queue.external_port, queue.external_port_public);
+                if new_ports != old_ports {
+                    queue.updated_at = Utc::now();
+                    self.state
+                        .db
+                        .save_managed_queue(&queue)
+                        .map_err(internal_error)?;
+                    if queue.status == ServiceStatus::Running {
+                        run_queue_action(
+                            &self.state,
+                            ServiceAction::Restart,
+                            &mut queue,
+                        )
+                        .await?;
+                    }
+                }
+                self.service_response(user_id, service_id, &config.proxy)
+            }
+        }
+    }
+
     pub async fn update_service(
         &self,
         user_id: Uuid,
         service_id: Uuid,
         req: UpdateServiceRequest,
     ) -> ApiResult<InventoryServiceResponse> {
+        if let Some(networking) = req.networking.clone() {
+            if req.github_url.is_some()
+                || req.branch.is_some()
+                || req.env_vars.is_some()
+                || req.rollout_strategy.is_some()
+                || req.auto_deploy.is_some()
+                || req.service.is_some()
+            {
+                return Err(bad_request(
+                    "managed networking cannot be updated in the same request as app service settings",
+                ));
+            }
+            return self
+                .update_managed_networking(user_id, service_id, networking)
+                .await;
+        }
         let config = self.state.config.read().await.clone();
         let plan = self.plan_service_update(user_id, service_id, req).await?;
         let ServiceUpdatePlan {
@@ -3083,6 +3240,7 @@ fn service_request_from_model(service: &ContainerService) -> ServiceRequest {
                     host_port: mapping.host_port,
                     container_port: mapping.container_port,
                     protocol: Some(mapping.protocol.as_str().to_string()),
+                    public: Some(mapping.public),
                 })
                 .collect(),
         ),
@@ -3464,6 +3622,7 @@ fn resolve_port_mappings(
             host_port: request.host_port,
             container_port: request.container_port,
             protocol,
+            public: request.public.unwrap_or(false),
         });
     }
 
@@ -3472,6 +3631,108 @@ fn resolve_port_mappings(
     }
 
     Ok(mappings)
+}
+
+/// resolves one managed external port. changing or clearing a port resets
+/// it to private unless the request explicitly carries a public flag.
+fn apply_managed_port(
+    requested_port: Option<Option<u16>>,
+    requested_public: Option<bool>,
+    current_port: &mut Option<u16>,
+    current_public: &mut bool,
+) -> ApiResult<()> {
+    let next_port = match requested_port {
+        None => *current_port,
+        Some(None) => None,
+        Some(Some(port)) => {
+            if port == 0 {
+                return Err(bad_request(
+                    "external ports must be between 1 and 65535",
+                ));
+            }
+            Some(port)
+        }
+    };
+    let changed = next_port != *current_port;
+    let next_public = if next_port.is_none() {
+        false
+    } else if let Some(public) = requested_public {
+        public
+    } else if changed {
+        false
+    } else {
+        *current_public
+    };
+    *current_port = next_port;
+    *current_public = next_public;
+    Ok(())
+}
+
+/// rejects reserved or already allocated tcp host ports for managed services
+fn validate_managed_networking(
+    state: &AppState,
+    config: &Config,
+    service_id: Uuid,
+    external_port: Option<u16>,
+    proxy_external_port: Option<u16>,
+) -> ApiResult<()> {
+    if external_port.is_some() && external_port == proxy_external_port {
+        return Err(bad_request(
+            "database and proxy external ports must be different",
+        ));
+    }
+
+    let reserved = [
+        config.proxy.http_port,
+        config.proxy.https_port,
+        config.server.port,
+    ];
+    for port in [external_port, proxy_external_port].into_iter().flatten() {
+        if reserved.contains(&port) {
+            return Err(bad_request(format!(
+                "host port {} is reserved for containr",
+                port
+            )));
+        }
+        for app in state.db.list_apps().map_err(internal_error)? {
+            for service in &app.services {
+                if service
+                    .port_mappings
+                    .iter()
+                    .any(|mapping| mapping.host_port == port)
+                {
+                    return Err(conflict(format!(
+                        "host port {} is already mapped by an app service",
+                        port
+                    )));
+                }
+            }
+        }
+        for database in
+            state.db.list_managed_databases().map_err(internal_error)?
+        {
+            if database.id != service_id
+                && [database.external_port, database.proxy_external_port]
+                    .into_iter()
+                    .flatten()
+                    .any(|used| used == port)
+            {
+                return Err(conflict(format!(
+                    "host port {} is already mapped by another database",
+                    port
+                )));
+            }
+        }
+        for queue in state.db.list_managed_queues().map_err(internal_error)? {
+            if queue.id != service_id && queue.external_port == Some(port) {
+                return Err(conflict(format!(
+                    "host port {} is already mapped by a queue",
+                    port
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// rejects host ports reserved by containr or mapped by another service
@@ -3528,6 +3789,32 @@ fn validate_port_mappings(
                     )));
                 }
             }
+        }
+    }
+
+    for port in seen.keys().map(|(port, _)| *port) {
+        let database_conflict = state
+            .db
+            .list_managed_databases()
+            .map_err(internal_error)?
+            .into_iter()
+            .any(|database| {
+                [database.external_port, database.proxy_external_port]
+                    .into_iter()
+                    .flatten()
+                    .any(|used| used == port)
+            });
+        let queue_conflict = state
+            .db
+            .list_managed_queues()
+            .map_err(internal_error)?
+            .into_iter()
+            .any(|queue| queue.external_port == Some(port));
+        if database_conflict || queue_conflict {
+            return Err(conflict(format!(
+                "host port {} is already mapped by a managed service",
+                port
+            )));
         }
     }
 
@@ -5697,6 +5984,7 @@ mod services_test {
                 host_port: host,
                 container_port: container,
                 protocol: proto.map(ToOwned::to_owned),
+                public: None,
             }
         }
 
@@ -5758,6 +6046,19 @@ mod services_test {
             assert_eq!(parsed.len(), 3);
             assert_eq!(parsed[0].protocol, PortProtocol::Tcp);
             assert_eq!(parsed[1].protocol, PortProtocol::Udp);
+            assert!(!parsed[0].public);
+            assert!(!parsed[1].public);
+
+            let public = resolve_port_mappings(
+                Some(vec![PortMappingRequest {
+                    public: Some(true),
+                    ..mapping(2223, 22, None)
+                }]),
+                &[],
+                ServiceType::WebService,
+            )
+            .expect("public mapping");
+            assert!(public[0].public);
 
             let existing = parsed.clone();
             assert_eq!(
@@ -5788,6 +6089,57 @@ mod services_test {
         }
 
         #[test]
+        fn managed_ports_default_private_and_toggle_explicitly() {
+            let mut port = Some(15432);
+            let mut public = true;
+            super::super::apply_managed_port(
+                None,
+                None,
+                &mut port,
+                &mut public,
+            )
+            .expect("keep");
+            assert_eq!(port, Some(15432));
+            assert!(public);
+
+            super::super::apply_managed_port(
+                Some(Some(15433)),
+                None,
+                &mut port,
+                &mut public,
+            )
+            .expect("new port");
+            assert_eq!(port, Some(15433));
+            assert!(!public);
+
+            super::super::apply_managed_port(
+                None,
+                Some(true),
+                &mut port,
+                &mut public,
+            )
+            .expect("make public");
+            assert!(public);
+            super::super::apply_managed_port(
+                None,
+                Some(false),
+                &mut port,
+                &mut public,
+            )
+            .expect("make private");
+            assert!(!public);
+            super::super::apply_managed_port(
+                Some(None),
+                None,
+                &mut port,
+                &mut public,
+            )
+            .expect("clear");
+            assert_eq!(port, None);
+            assert!(!public);
+        }
+
+        #[test]
         fn port_mappings_reject_reserved_and_taken_ports() {
             let (state, _dir) = state();
             let config = Config::default();
@@ -5795,6 +6147,7 @@ mod services_test {
                 host_port: host,
                 container_port: 80,
                 protocol: PortProtocol::Tcp,
+                public: true,
             };
 
             for reserved in [
@@ -6363,8 +6716,10 @@ mod services_test {
             internal_host: None,
             port: Some(80),
             external_port: None,
+            external_port_public: false,
             proxy_port: None,
             proxy_external_port: None,
+            proxy_external_port_public: false,
             connection_string: None,
             proxy_connection_string: None,
             domains: vec!["app.example.com".to_string()],

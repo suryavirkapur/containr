@@ -74,6 +74,15 @@ certs_dir = "./data/certs"
 # set to false for production (trusted certs)
 staging = true
 
+
+[runtime]
+# fallback memory limit for app containers without an explicit limit (mib)
+default_memory_limit_mb = 2048
+# fallback cpu cores for app containers without an explicit limit
+default_cpu_limit = 2.0
+# maximum process ids per app container (-1 disables docker's pid limit)
+pids_limit = 512
+
 [storage]
 # base directory for app data volumes
 data_dir = "/data/containr"

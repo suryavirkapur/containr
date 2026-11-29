@@ -167,6 +167,8 @@ pub struct DockerPortMapping {
     pub container_port: u16,
     /// "tcp" or "udp"
     pub protocol: String,
+    /// publish on all host interfaces instead of loopback only
+    pub public: bool,
 }
 
 /// health check command configuration for docker
@@ -1357,7 +1359,14 @@ fn build_port_bindings(
     for mapping in port_mappings {
         let key = format!("{}/{}", mapping.container_port, mapping.protocol);
         let binding = PortBinding {
-            host_ip: Some("127.0.0.1".to_string()),
+            host_ip: Some(
+                if mapping.public {
+                    "0.0.0.0"
+                } else {
+                    "127.0.0.1"
+                }
+                .to_string(),
+            ),
             host_port: Some(mapping.host_port.to_string()),
         };
         match bindings.get_mut(&key) {
@@ -1513,11 +1522,13 @@ mod tests {
                 host_port: 2222,
                 container_port: 22,
                 protocol: "tcp".to_string(),
+                public: false,
             },
             DockerPortMapping {
                 host_port: 5353,
                 container_port: 53,
                 protocol: "udp".to_string(),
+                public: true,
             },
         ];
         let exposed = build_exposed_ports(80, &[], &mappings);
@@ -1529,6 +1540,12 @@ mod tests {
             .and_then(|value| value.as_ref())
             .expect("udp binding");
         assert_eq!(udp[0].host_port.as_deref(), Some("5353"));
+        assert_eq!(udp[0].host_ip.as_deref(), Some("0.0.0.0"));
+        let tcp = bindings
+            .get("22/tcp")
+            .and_then(|value| value.as_ref())
+            .expect("tcp binding");
+        assert_eq!(tcp[0].host_ip.as_deref(), Some("127.0.0.1"));
         assert!(build_port_bindings(&[]).is_none());
     }
 
@@ -1604,8 +1621,8 @@ mod runtime_defaults_tests {
     #[test]
     fn runtime_defaults_apply_when_unset() {
         let defaults = runtime_defaults();
-        assert_eq!(defaults.default_memory_limit_mb, 512);
-        assert_eq!(defaults.default_cpu_limit, 1.0);
+        assert_eq!(defaults.default_memory_limit_mb, 2048);
+        assert_eq!(defaults.default_cpu_limit, 2.0);
         assert_eq!(defaults.pids_limit, 512);
     }
 }
