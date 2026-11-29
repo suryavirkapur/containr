@@ -238,7 +238,8 @@ fn sign_v4(input: SignInput<'_>) -> String {
         format!(
             "host:{}\nx-amz-content-sha256:{}\nx-amz-date:{}\n",
             input.host, input.payload_hash, input.amz_date
-        ),
+        )
+        .as_str(),
         "host;x-amz-content-sha256;x-amz-date",
         input.payload_hash
     );
