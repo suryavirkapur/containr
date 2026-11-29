@@ -273,10 +273,10 @@ pub async fn api_token_auth(
     let safe_method =
         matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS);
     let path = req.uri().path();
-    let read_secret =
-        path.starts_with("/api/buckets/") && path.ends_with("/connection");
+    let read_get_allowed =
+        crate::mcp::tools::read_only_path_allowed(path) || path == "/api/mcp";
     if scope == ApiTokenScope::Read
-        && (!safe_method || read_secret)
+        && (!safe_method || !read_get_allowed)
         && path != crate::mcp::MCP_PATH
     {
         return error(StatusCode::FORBIDDEN, "this api token is read-only")

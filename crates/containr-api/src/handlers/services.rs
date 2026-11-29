@@ -28,6 +28,7 @@ use crate::handlers::deployments::{
     LogsQuery, RollbackRequest, WaitQuery,
 };
 use crate::state::AppState;
+use containr_common::models::ApiTokenScope;
 
 fn bad_request(
     message: impl Into<String>,
@@ -38,6 +39,17 @@ fn bad_request(
             error: message.into(),
         }),
     )
+}
+
+fn redact_connection_strings(service: &mut InventoryServiceResponse) {
+    service.connection_string = None;
+    service.proxy_connection_string = None;
+}
+
+fn is_read_only_scope(scope: &Option<Extension<RequestScope>>) -> bool {
+    scope
+        .as_ref()
+        .is_some_and(|Extension(scope)| scope.scope == ApiTokenScope::Read)
 }
 
 async fn get_user_id(
@@ -123,13 +135,20 @@ pub async fn create_service(
 pub async fn list_services(
     State(state): State<AppState>,
     headers: HeaderMap,
+    scope: Option<Extension<RequestScope>>,
     Query(query): Query<ListServicesQuery>,
 ) -> Result<
     Json<Vec<InventoryServiceResponse>>,
     (StatusCode, Json<ErrorResponse>),
 > {
     let user_id = get_user_id(&state, &headers).await?;
-    let services = ServiceSvc::new(state).list_services(user_id, query).await?;
+    let mut services =
+        ServiceSvc::new(state).list_services(user_id, query).await?;
+    if is_read_only_scope(&scope) {
+        for service in &mut services {
+            redact_connection_strings(service);
+        }
+    }
     Ok(Json(services))
 }
 
@@ -148,10 +167,14 @@ pub async fn list_services(
 pub async fn get_service(
     State(state): State<AppState>,
     headers: HeaderMap,
+    scope: Option<Extension<RequestScope>>,
     Path(id): Path<Uuid>,
 ) -> Result<Json<InventoryServiceResponse>, (StatusCode, Json<ErrorResponse>)> {
     let user_id = get_user_id(&state, &headers).await?;
-    let service = ServiceSvc::new(state).get_service(user_id, id).await?;
+    let mut service = ServiceSvc::new(state).get_service(user_id, id).await?;
+    if is_read_only_scope(&scope) {
+        redact_connection_strings(&mut service);
+    }
     Ok(Json(service))
 }
 
