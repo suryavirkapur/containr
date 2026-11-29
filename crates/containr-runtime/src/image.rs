@@ -38,7 +38,12 @@ pub struct ImageBuildConfig {
     pub context_path: String,
     pub dockerfile: Option<String>,
     pub target: Option<String>,
+    /// non-secret build arguments. secret-marked arguments are never put
+    /// here because classic docker build-args persist in image metadata.
     pub build_args: HashMap<String, String>,
+    /// names of secret arguments that were intentionally withheld. the
+    /// docker build api used here does not support buildkit secret mounts.
+    pub unsupported_secret_args: Vec<String>,
 }
 
 /// manages container image operations
@@ -204,6 +209,7 @@ impl ImageManager {
             dockerfile: dockerfile.map(|value| value.to_string()),
             target: None,
             build_args: HashMap::new(),
+            unsupported_secret_args: Vec::new(),
         };
         self.build_image_config_with_logs(name, &config, |_| {})
             .await
@@ -225,6 +231,7 @@ impl ImageManager {
             dockerfile: dockerfile.map(|value| value.to_string()),
             target: None,
             build_args: HashMap::new(),
+            unsupported_secret_args: Vec::new(),
         };
         self.build_image_config_with_logs(name, &config, log_line)
             .await
@@ -283,6 +290,12 @@ impl ImageManager {
             "building image with containerfile"
         );
 
+        if !config.unsupported_secret_args.is_empty() {
+            log_line(
+                "secret build arguments were not passed: this docker build                  api does not support buildkit secrets",
+            );
+        }
+
         // tar the context through a temp file and stream it to the
         // daemon: a large context buffered in memory (the old Vec<u8>
         // approach) can take the worker down
@@ -317,6 +330,7 @@ impl ImageManager {
                 Some(config.build_args.clone())
             },
             target: config.target.clone().unwrap_or_default(),
+            networkmode: Some("none".to_string()),
             rm: true,
             ..Default::default()
         };
@@ -533,7 +547,16 @@ pub fn resolve_registry_server(
 
 #[cfg(test)]
 mod tests {
-    use super::{normalize_image_reference, resolve_registry_server};
+    use super::{
+        normalize_image_reference, resolve_registry_server, ImageBuildConfig,
+    };
+
+    #[test]
+    fn build_config_defaults_carry_no_secret_names() {
+        let config = ImageBuildConfig::default();
+        assert!(config.build_args.is_empty());
+        assert!(config.unsupported_secret_args.is_empty());
+    }
 
     #[test]
     fn normalize_image_reference_defaults_to_latest() {

@@ -81,3 +81,14 @@ store the KEK itself in that table.
 - Secret reveal endpoints should stay write/read-owner only and be audited.
 - Root on the host, memory inspection, and compromised backups of both the
   database and key remain outside this design's protection boundary.
+
+## Dockerfile build arguments
+
+Values marked secret in service build arguments are never passed as ordinary
+Docker build-args, because classic build-args persist in image metadata and
+history. The current Docker API build path does not support BuildKit secret
+mounts, so secret-marked build arguments are withheld from builds and the
+deployment log notes that they were not passed. Use runtime environment
+variables for secrets, or arrange for the Dockerfile to use non-secret build
+configuration only. Builds run with Docker build networking set to `none`, so
+`RUN` steps cannot reach the internet, the host, or other containers.

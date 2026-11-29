@@ -843,18 +843,34 @@ impl DeploymentWorker {
             }
         }
 
-        let build_args = service
-            .build_args
-            .iter()
-            .map(|arg| (arg.key.clone(), arg.value.clone()))
-            .collect();
+        let (build_args, unsupported_secret_args) =
+            Self::split_image_build_args(&service.build_args);
 
         Ok(ImageBuildConfig {
             context_path: context_path.to_string_lossy().to_string(),
             dockerfile,
             target: service.build_target.clone(),
             build_args,
+            unsupported_secret_args,
         })
+    }
+
+    /// splits build args into ordinary args and secret names. docker's
+    /// classic build api stores build-args in image history, so secret
+    /// values are withheld unless buildkit secret support is available.
+    fn split_image_build_args(
+        args: &[containr_common::models::BuildArg],
+    ) -> (std::collections::HashMap<String, String>, Vec<String>) {
+        let mut ordinary = std::collections::HashMap::new();
+        let mut secret_names = Vec::new();
+        for arg in args {
+            if arg.secret {
+                secret_names.push(arg.key.clone());
+            } else {
+                ordinary.insert(arg.key.clone(), arg.value.clone());
+            }
+        }
+        (ordinary, secret_names)
     }
 
     /// build config for uploaded sources: the source root is the context
@@ -901,11 +917,11 @@ impl DeploymentWorker {
             context_path: context_path.to_string_lossy().to_string(),
             dockerfile: Some(dockerfile),
             target: service.build_target.clone(),
-            build_args: service
-                .build_args
-                .iter()
-                .map(|arg| (arg.key.clone(), arg.value.clone()))
-                .collect(),
+            build_args: Self::split_image_build_args(&service.build_args).0,
+            unsupported_secret_args: Self::split_image_build_args(
+                &service.build_args,
+            )
+            .1,
         })
     }
 
@@ -1829,6 +1845,27 @@ mod tests {
 
         let result = worker.topological_sort_services(&[api, web]);
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn secret_build_args_are_never_passed_as_build_args() {
+        let args = vec![
+            containr_common::models::BuildArg {
+                key: "PUBLIC".to_string(),
+                value: "visible".to_string(),
+                secret: false,
+            },
+            containr_common::models::BuildArg {
+                key: "TOKEN".to_string(),
+                value: "hidden".to_string(),
+                secret: true,
+            },
+        ];
+        let (ordinary, secrets) =
+            DeploymentWorker::split_image_build_args(&args);
+        assert_eq!(ordinary.get("PUBLIC").map(String::as_str), Some("visible"));
+        assert!(!ordinary.contains_key("TOKEN"));
+        assert_eq!(secrets, vec!["TOKEN".to_string()]);
     }
 
     #[test]
