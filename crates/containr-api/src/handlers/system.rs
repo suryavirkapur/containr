@@ -16,9 +16,7 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::auth::{extract_bearer_token, validate_token};
-use crate::handlers::auth::{
-    require_admin_user, require_authenticated_user, ErrorResponse,
-};
+use crate::handlers::auth::{require_admin_user, ErrorResponse};
 use crate::state::AppState;
 use containr_runtime::{
     DockerContainerManager, DockerDiskUsage, DockerDiskUsageEntry,
@@ -41,6 +39,17 @@ pub struct SystemStats {
     pub cpu_count: u32,
 }
 
+/// post-quantum tls status of the process-default rustls provider
+#[derive(Serialize, ToSchema)]
+pub struct PostQuantumTlsStatus {
+    /// whether X25519MLKEM768 is offered by users of the process default
+    pub hybrid_key_exchange_offered: bool,
+    /// first key exchange group offered to capable peers
+    pub preferred_key_exchange_group: Option<String>,
+    /// key exchange groups offered in preference order
+    pub key_exchange_groups: Vec<String>,
+}
+
 /// host and docker daemon information
 #[derive(Serialize, ToSchema)]
 pub struct SystemInfoResponse {
@@ -54,6 +63,24 @@ pub struct SystemInfoResponse {
     pub images: u64,
     pub base_domain: String,
     pub public_ip: Option<String>,
+    pub post_quantum_tls: PostQuantumTlsStatus,
+}
+
+fn post_quantum_tls_status() -> PostQuantumTlsStatus {
+    let Some(provider) = rustls::crypto::CryptoProvider::get_default() else {
+        return PostQuantumTlsStatus {
+            hybrid_key_exchange_offered: false,
+            preferred_key_exchange_group: None,
+            key_exchange_groups: Vec::new(),
+        };
+    };
+    let key_exchange_groups = containr_crypto::kx_group_names(provider);
+
+    PostQuantumTlsStatus {
+        hybrid_key_exchange_offered: containr_crypto::offers_hybrid(provider),
+        preferred_key_exchange_group: key_exchange_groups.first().cloned(),
+        key_exchange_groups,
+    }
 }
 
 /// usage of one docker resource category
@@ -285,6 +312,7 @@ pub async fn get_system_stats(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<SystemStats>, (StatusCode, Json<ErrorResponse>)> {
+    let _admin = require_admin_user(&state, &headers).await?;
     let config = state.config.read().await.clone();
     let user_id = get_user_id(&headers, &config.auth.jwt_secret)?;
     drop(config);
@@ -409,7 +437,7 @@ pub async fn get_system_info(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<SystemInfoResponse>, (StatusCode, Json<ErrorResponse>)> {
-    let _user = require_authenticated_user(&state, &headers).await?;
+    let _admin = require_admin_user(&state, &headers).await?;
     let config = state.config.read().await.clone();
 
     // an unresponsive docker daemon must not hang the dashboard
@@ -450,6 +478,7 @@ pub async fn get_system_info(
         images: docker.images,
         base_domain: config.proxy.base_domain.clone(),
         public_ip,
+        post_quantum_tls: post_quantum_tls_status(),
     }))
 }
 

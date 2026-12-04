@@ -3,6 +3,8 @@
 # glibc), so they run on any x86-64 or arm64 linux. the server page's
 # "check for updates" and install.sh read these releases and install the
 # matching containr-linux-<arch> binary after checking its .sha256 file.
+# when the signing secret is configured, the updater also verifies the
+# ML-DSA-65 signature in the matching .sig file.
 name: release
 
 on:
@@ -65,6 +67,25 @@ jobs:
           file "${{ matrix.asset }}" | tee /dev/stderr | grep -q "static"
           sha256sum "${{ matrix.asset }}" > "${{ matrix.asset }}.sha256"
           "./${{ matrix.asset }}" --version
+
+      - name: Sign with ML-DSA-65 when configured
+        env:
+          CONTAINR_RELEASE_SIGNING_KEY: ${{ secrets.CONTAINR_RELEASE_SIGNING_KEY }}
+        run: |
+          if [ -z "$CONTAINR_RELEASE_SIGNING_KEY" ]; then
+            echo "::notice::CONTAINR_RELEASE_SIGNING_KEY is not set; uploading an unsigned release binary"
+            exit 0
+          fi
+          key_file="$RUNNER_TEMP/containr-release-signing.key"
+          trap 'rm -f "$key_file"' EXIT
+          umask 077
+          printf '%s' "$CONTAINR_RELEASE_SIGNING_KEY" > "$key_file"
+          chmod 600 "$key_file"
+          (
+            cd dist
+            "./${{ matrix.asset }}" release-sign "${{ matrix.asset }}" --key "$key_file"
+          )
+          test -s "dist/${{ matrix.asset }}.sig"
 
       - uses: actions/upload-artifact@v4
         with:

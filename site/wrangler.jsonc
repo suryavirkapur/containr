@@ -1,0 +1,17 @@
+{
+	"$schema": "./node_modules/wrangler/config-schema.json",
+	"name": "containr-site",
+	"account_id": "26a839ba8f2819f8b9feec6aae7b942b",
+	"main": "worker/index.ts",
+	"compatibility_date": "2026-11-27",
+	"assets": {
+		"directory": "./dist",
+		"binding": "ASSETS",
+		"run_worker_first": ["/api/*", "/install.sh"]
+	},
+	"routes": [{ "pattern": "containr.svk77.com", "custom_domain": true }],
+	// the release feed lives in kv and a cron refreshes it, so requests
+	// never wait on (or get rate-limited by) the github api
+	"kv_namespaces": [{ "binding": "RELEASES", "id": "108aa13f658741c4a19a42cac99ebda6" }],
+	"triggers": { "crons": ["*/10 * * * *"] }
+}

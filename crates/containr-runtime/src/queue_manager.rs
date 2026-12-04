@@ -18,12 +18,13 @@ use bollard::query_parameters::{
 use bollard::Docker;
 use tracing::info;
 
-use crate::docker::create_bridge_network;
+use crate::docker::{create_bridge_network, runtime_defaults};
 use crate::error::{ClientError, Result};
 use crate::ImageManager;
 use containr_common::managed_services::{
     ManagedQueue, QueueType, ServiceStatus,
 };
+use containr_common::resource_limits::resolve_resource_limits;
 
 /// manages queue container lifecycle
 pub struct QueueManager {
@@ -136,12 +137,21 @@ impl QueueManager {
             QueueType::Nats => None,
         };
 
+        let resources = resolve_resource_limits(
+            queue.memory_limit,
+            queue.cpu_limit,
+            queue.pids_limit,
+            queue.legacy_no_default_limits,
+            &runtime_defaults(),
+            true,
+        );
         let host_config = HostConfig {
             mounts: Some(vec![mount]),
-            memory: Some(
-                (queue.memory_limit / (1024 * 1024)) as i64 * 1024 * 1024,
-            ),
-            nano_cpus: Some((queue.cpu_limit * 1_000_000_000.0) as i64),
+            memory: resources.memory_limit_bytes.map(|value| value as i64),
+            nano_cpus: resources
+                .cpu_limit
+                .map(|value| (value * 1_000_000_000.0) as i64),
+            pids_limit: resources.pids_limit,
             restart_policy: Some(RestartPolicy {
                 name: Some(RestartPolicyNameEnum::UNLESS_STOPPED),
                 maximum_retry_count: None,
@@ -151,7 +161,14 @@ impl QueueManager {
                 HashMap::from([(
                     format!("{}/tcp", queue.port),
                     Some(vec![bollard::models::PortBinding {
-                        host_ip: Some("0.0.0.0".to_string()),
+                        host_ip: Some(
+                            if queue.external_port_public {
+                                "0.0.0.0"
+                            } else {
+                                "127.0.0.1"
+                            }
+                            .to_string(),
+                        ),
                         host_port: Some(external_port.to_string()),
                     }]),
                 )])

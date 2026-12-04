@@ -39,6 +39,12 @@ export type HostStats = {
 
 export const getHostStats = () => request<HostStats>("GET", "/api/system/stats");
 
+export type PostQuantumTlsStatus = {
+	hybrid_key_exchange_offered: boolean;
+	preferred_key_exchange_group: string | null;
+	key_exchange_groups: string[];
+};
+
 export type SystemInfo = {
 	version: string;
 	hostname: string;
@@ -50,6 +56,7 @@ export type SystemInfo = {
 	images: number;
 	base_domain: string;
 	public_ip: string | null;
+	post_quantum_tls: PostQuantumTlsStatus;
 };
 
 export const getSystemInfo = () => request<SystemInfo>("GET", "/api/system/info");
@@ -90,11 +97,16 @@ export type UpdateCheck = {
 	release_url: string | null;
 	release_notes: string | null;
 	published_at: string | null;
+	source: "feed" | "github" | string;
+	channel: "stable" | "prerelease" | string;
+	checked_at: string;
+	from_cache: boolean;
 	can_install: boolean;
 	install_blocker: string | null;
 };
 
-export const checkForUpdate = () => request<UpdateCheck>("GET", "/api/system/update");
+export const checkForUpdate = (force = false) =>
+	request<UpdateCheck>("GET", force ? "/api/system/update?force=true" : "/api/system/update");
 
 export const installUpdate = (version: string) =>
 	request<{ version: string; restarting: boolean }>("POST", "/api/system/update", { version });
@@ -238,6 +250,8 @@ export type PortMapping = {
 	host_port: number;
 	container_port: number;
 	protocol?: "tcp" | "udp";
+	/** publish on all host interfaces; omitted/false is loopback-only */
+	public?: boolean;
 };
 
 export type ServiceInput = {
@@ -254,6 +268,7 @@ export type ServiceInput = {
 	replicas?: number;
 	memory_limit_mb?: number | null;
 	cpu_limit?: number | null;
+	pids_limit?: number | null;
 	depends_on?: string[];
 	health_check?: {
 		path: string;
@@ -301,6 +316,7 @@ export type CreateRequest =
 			version?: string;
 			memory_limit_mb?: number;
 			cpu_limit?: number;
+			pids_limit?: number;
 			group_id?: string;
 	  }
 	| {

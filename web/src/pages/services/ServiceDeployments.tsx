@@ -22,6 +22,7 @@ import { deployDockerfile, deployTarball } from "../../api/platform";
 import {
 	listServiceDeployments,
 	rollbackServiceDeployment,
+	rotateServiceDeployWebhook,
 	type ServiceDeployment,
 	triggerServiceDeployment,
 } from "../../api/services";
@@ -65,6 +66,7 @@ const ServiceDeployments = () => {
 	const [dockerfile, setDockerfile] = createSignal(DOCKERFILE_SAMPLE);
 	const [file, setFile] = createSignal<File | null>(null);
 	const [dragging, setDragging] = createSignal(false);
+	const [rotatedWebhookUrl, setRotatedWebhookUrl] = createSignal("");
 
 	const isImageService = () => !ctx.settings()?.github_url && Boolean(ctx.service()?.image);
 
@@ -178,8 +180,22 @@ const ServiceDeployments = () => {
 	};
 
 	const webhookUrl = () => {
+		if (rotatedWebhookUrl()) return `${window.location.origin}${rotatedWebhookUrl()}`;
 		const path = ctx.settings()?.auto_deploy.webhook_path;
 		return path ? `${window.location.origin}${path}` : "";
+	};
+
+	const rotateWebhook = async () => {
+		setBusy("webhook");
+		try {
+			const rotated = await rotateServiceDeployWebhook(ctx.id());
+			setRotatedWebhookUrl(rotated.webhook_path);
+			toast.success("Webhook token rotated — copy the new URL now");
+		} catch (error) {
+			toast.error("Could not rotate webhook token", error);
+		} finally {
+			setBusy(null);
+		}
 	};
 
 	const onDrop = (event: DragEvent) => {
@@ -387,9 +403,25 @@ const ServiceDeployments = () => {
 							<div class="space-y-3">
 								<p class="text-[13px] text-fg-muted">
 									Send a <code class="text-fg">POST</code> to this URL from CI or any service to
-									redeploy the latest commit. Treat it like a password.
+									redeploy the latest commit. Treat it like a password. Existing webhook secrets are
+									never shown again; rotate the token to receive a new URL once.
 								</p>
 								<CopyField value={webhookUrl()} secret />
+								<div class="flex items-center justify-between gap-3">
+									<p class="text-[12.5px] text-fg-subtle">
+										{rotatedWebhookUrl()
+											? "Copy this new URL now. It will not be shown again."
+											: "The saved token is redacted. Rotating it immediately invalidates the old URL."}
+									</p>
+									<Button
+										variant="secondary"
+										loading={busy() === "webhook"}
+										onClick={() => void rotateWebhook()}
+									>
+										<RotateCcw />
+										Rotate token
+									</Button>
+								</div>
 								<code class="block rounded-md bg-surface-2 px-3 py-2 text-[12px] text-fg-muted">
 									curl -X POST "{webhookUrl() ? "<webhook url>" : ""}"
 								</code>

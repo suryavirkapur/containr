@@ -7,6 +7,7 @@ mod pitr;
 
 use std::collections::HashMap;
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -27,12 +28,13 @@ use chrono::Utc;
 use futures::StreamExt;
 use tracing::{error, info};
 
-use crate::docker::create_bridge_network;
+use crate::docker::{create_bridge_network, runtime_defaults};
 use crate::error::{ClientError, Result};
 use crate::ImageManager;
 use containr_common::managed_services::{
     DatabaseType, ManagedDatabase, ServiceStatus, POSTGRES_PROXY_PORT,
 };
+use containr_common::resource_limits::resolve_resource_limits;
 
 const PGDOG_IMAGE: &str = "ghcr.io/pgdogdev/pgdog:v0.1.6";
 const PGDOG_BINARY_PATH: &str = "/usr/local/bin/pgdog";
@@ -124,6 +126,20 @@ impl DatabaseManager {
         }];
 
         let mut cmd = Self::build_start_command(db);
+        if matches!(db.db_type, DatabaseType::Valkey) {
+            let config_path = db.valkey_config_path();
+            Self::write_secret_file(
+                &config_path,
+                &format!("requirepass {}\n", db.credentials.password),
+            )?;
+            mounts.push(Mount {
+                target: Some("/usr/local/etc/valkey/valkey.conf".to_string()),
+                source: Some(config_path.to_string_lossy().to_string()),
+                typ: Some(MountType::BIND),
+                read_only: Some(true),
+                ..Default::default()
+            });
+        }
         if matches!(db.db_type, DatabaseType::Postgresql) && db.pitr_enabled {
             self.prepare_postgres_pitr_dirs(db)?;
             mounts.push(Mount {
@@ -146,19 +162,35 @@ impl DatabaseManager {
             format!("{:?}", db.db_type).to_lowercase(),
         );
 
+        let resources = resolve_resource_limits(
+            db.memory_limit,
+            db.cpu_limit,
+            db.pids_limit,
+            db.legacy_no_default_limits,
+            &runtime_defaults(),
+            false,
+        );
+        let memory = resources
+            .memory_limit_bytes
+            .map(|value| Self::u64_to_i64(value, "database memory_limit"))
+            .transpose()?;
         let host_config = HostConfig {
             mounts: Some(mounts),
-            memory: Some(Self::u64_to_i64(
-                db.memory_limit,
-                "database memory_limit",
-            )?),
-            nano_cpus: Some((db.cpu_limit * 1_000_000_000.0) as i64),
+            memory,
+            nano_cpus: resources
+                .cpu_limit
+                .map(|value| (value * 1_000_000_000.0) as i64),
+            pids_limit: resources.pids_limit,
             restart_policy: Some(RestartPolicy {
                 name: Some(RestartPolicyNameEnum::UNLESS_STOPPED),
                 maximum_retry_count: None,
             }),
             network_mode: Some(network_name.clone()),
-            port_bindings: Self::build_port_bindings(db.port, db.external_port),
+            port_bindings: Self::build_port_bindings(
+                db.port,
+                db.external_port,
+                db.external_port_public,
+            ),
             ..Default::default()
         };
 
@@ -383,6 +415,23 @@ impl DatabaseManager {
         }
     }
 
+    fn write_secret_file(path: &Path, contents: &str) -> Result<()> {
+        fs::write(path, contents).map_err(|e| {
+            ClientError::Operation(format!(
+                "failed to write service config: {}",
+                e
+            ))
+        })?;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).map_err(
+            |e| {
+                ClientError::Operation(format!(
+                    "failed to secure service config: {}",
+                    e
+                ))
+            },
+        )
+    }
+
     async fn start_proxy_frontend(&self, db: &ManagedDatabase) -> Result<()> {
         if !db.proxy_enabled {
             return Ok(());
@@ -403,20 +452,14 @@ impl DatabaseManager {
 
         let config_dir = db.proxy_config_path();
         Self::ensure_host_dir(&config_dir)?;
-        fs::write(config_dir.join("pgdog.toml"), Self::render_pgdog_config(db))
-            .map_err(|e| {
-                ClientError::Operation(format!(
-                    "failed to write pgdog config: {}",
-                    e
-                ))
-            })?;
-        fs::write(config_dir.join("users.toml"), Self::render_pgdog_users(db))
-            .map_err(|e| {
-                ClientError::Operation(format!(
-                    "failed to write pgdog users config: {}",
-                    e
-                ))
-            })?;
+        Self::write_secret_file(
+            &config_dir.join("pgdog.toml"),
+            &Self::render_pgdog_config(db),
+        )?;
+        Self::write_secret_file(
+            &config_dir.join("users.toml"),
+            &Self::render_pgdog_users(db),
+        )?;
 
         let mut labels = HashMap::new();
         labels.insert(
@@ -443,6 +486,7 @@ impl DatabaseManager {
             port_bindings: Self::build_port_bindings(
                 POSTGRES_PROXY_PORT,
                 db.proxy_external_port,
+                db.proxy_external_port_public,
             ),
             ..Default::default()
         };
@@ -613,7 +657,8 @@ impl DatabaseManager {
                 db.credentials.username, db.credentials.password
             ),
             DatabaseType::Valkey => {
-                format!("valkey-cli -a {} ping", db.credentials.password)
+                "valkey-cli -a \"$VALKEY_PASSWORD\" --no-auth-warning ping"
+                    .to_string()
             }
             DatabaseType::Qdrant => String::new(),
         }
@@ -623,8 +668,7 @@ impl DatabaseManager {
         match db.db_type {
             DatabaseType::Valkey => Some(vec![
                 "valkey-server".to_string(),
-                "--requirepass".to_string(),
-                db.credentials.password.clone(),
+                "/usr/local/etc/valkey/valkey.conf".to_string(),
             ]),
             _ => None,
         }
@@ -641,12 +685,16 @@ impl DatabaseManager {
     fn build_port_bindings(
         container_port: u16,
         host_port: Option<u16>,
+        public: bool,
     ) -> Option<HashMap<String, Option<Vec<PortBinding>>>> {
         host_port.map(|value| {
             HashMap::from([(
                 format!("{}/tcp", container_port),
                 Some(vec![PortBinding {
-                    host_ip: Some("0.0.0.0".to_string()),
+                    host_ip: Some(
+                        if public { "0.0.0.0" } else { "127.0.0.1" }
+                            .to_string(),
+                    ),
                     host_port: Some(value.to_string()),
                 }]),
             )])
@@ -918,6 +966,28 @@ mod tests {
     }
 
     #[test]
+    fn port_bindings_follow_public_flag() {
+        let private =
+            DatabaseManager::build_port_bindings(5432, Some(15432), false)
+                .expect("private binding");
+        let public =
+            DatabaseManager::build_port_bindings(5432, Some(15432), true)
+                .expect("public binding");
+        assert_eq!(
+            private["5432/tcp"].as_ref().expect("binding")[0]
+                .host_ip
+                .as_deref(),
+            Some("127.0.0.1")
+        );
+        assert_eq!(
+            public["5432/tcp"].as_ref().expect("binding")[0]
+                .host_ip
+                .as_deref(),
+            Some("0.0.0.0")
+        );
+    }
+
+    #[test]
     fn pgdog_config_uses_internal_database_host() {
         let db = sample_database();
         let config = DatabaseManager::render_pgdog_config(&db);
@@ -983,8 +1053,7 @@ mod tests {
             DatabaseManager::build_start_command(&db),
             Some(vec![
                 "valkey-server".to_string(),
-                "--requirepass".to_string(),
-                db.credentials.password.clone(),
+                "/usr/local/etc/valkey/valkey.conf".to_string(),
             ])
         );
     }

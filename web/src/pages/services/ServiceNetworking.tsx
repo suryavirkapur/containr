@@ -66,8 +66,155 @@ const certTone = (status?: string): Tone => {
 type Access = "public" | "login" | "password";
 type LoginScope = "owner" | "all_users";
 
+const portInput = (value?: number | null) => (value ? String(value) : "");
+
+const ManagedNetworking = () => {
+	const ctx = useService();
+	const current = () => ctx.service();
+	const [externalPort, setExternalPort] = createSignal("");
+	const [externalPublic, setExternalPublic] = createSignal(false);
+	const [proxyPort, setProxyPort] = createSignal("");
+	const [proxyPublic, setProxyPublic] = createSignal(false);
+	const [saving, setSaving] = createSignal(false);
+
+	const reset = () => {
+		const service = current();
+		setExternalPort(portInput(service?.external_port));
+		setExternalPublic(Boolean(service?.external_port_public));
+		setProxyPort(portInput(service?.proxy_external_port));
+		setProxyPublic(Boolean(service?.proxy_external_port_public));
+	};
+	createEffect(on(() => current()?.id, reset));
+
+	const dirty = () =>
+		externalPort() !== portInput(current()?.external_port) ||
+		externalPublic() !== Boolean(current()?.external_port_public) ||
+		proxyPort() !== portInput(current()?.proxy_external_port) ||
+		proxyPublic() !== Boolean(current()?.proxy_external_port_public);
+
+	const parsePort = (value: string, label: string) => {
+		const trimmed = value.trim();
+		if (!trimmed) return null;
+		const port = Number.parseInt(trimmed, 10);
+		if (!Number.isFinite(port) || port < 1 || port > 65535) {
+			throw new Error(`${label} must be between 1 and 65535`);
+		}
+		return port;
+	};
+
+	const save = async () => {
+		let networking: Record<string, unknown>;
+		try {
+			networking = {
+				external_port: parsePort(externalPort(), "External port"),
+				external_port_public: externalPublic(),
+			};
+			if (current()?.proxy_enabled) {
+				networking.proxy_external_port = parsePort(proxyPort(), "Proxy external port");
+				networking.proxy_external_port_public = proxyPublic();
+			}
+		} catch (error) {
+			toast.error(error instanceof Error ? error.message : "Invalid port");
+			return;
+		}
+		setSaving(true);
+		const ok = await ctx.save({ networking }, "Networking saved");
+		setSaving(false);
+		if (ok) reset();
+	};
+
+	return (
+		<div class="space-y-6">
+			<Card
+				title="Direct TCP access"
+				description="Publish the database or queue port on the host. Private ports bind to loopback; public ports are reachable from other machines."
+			>
+				<div class="-my-4 divide-y divide-border">
+					<SettingRow
+						title="External port"
+						description="Empty means no host port is published. Loopback-only ports are still useful for SSH tunnels and host-local clients."
+					>
+						<Input
+							mono
+							class="w-32 text-right"
+							inputmode="numeric"
+							placeholder="Not published"
+							value={externalPort()}
+							onInput={(event) => setExternalPort(event.currentTarget.value)}
+						/>
+					</SettingRow>
+					<SettingRow
+						title="Public external port"
+						description="Bind the external port on 0.0.0.0 so other machines can reach it. Turn this off for loopback-only access."
+					>
+						<Switch
+							checked={externalPublic()}
+							onChange={setExternalPublic}
+							disabled={!externalPort().trim()}
+							label="Public external port"
+						/>
+					</SettingRow>
+				</div>
+				<Show when={externalPort().trim()}>
+					<Notice class="mt-4" tone={externalPublic() ? "warning" : "info"}>
+						{externalPublic()
+							? "This port will be reachable from the network when the service is recreated."
+							: "This port will only listen on 127.0.0.1 when the service is recreated."}
+					</Notice>
+				</Show>
+			</Card>
+
+			<Show when={current()?.proxy_enabled}>
+				<Card
+					title="PostgreSQL proxy"
+					description="Direct host access for the pgdog frontend, separate from the database container itself."
+				>
+					<div class="-my-4 divide-y divide-border">
+						<SettingRow title="Proxy external port" description="Empty means no proxy host port is published.">
+							<Input
+								mono
+								class="w-32 text-right"
+								inputmode="numeric"
+								placeholder="Not published"
+								value={proxyPort()}
+								onInput={(event) => setProxyPort(event.currentTarget.value)}
+							/>
+						</SettingRow>
+						<SettingRow title="Public proxy port" description="Bind the proxy port on 0.0.0.0 instead of loopback.">
+							<Switch
+								checked={proxyPublic()}
+								onChange={setProxyPublic}
+								disabled={!proxyPort().trim()}
+								label="Public proxy port"
+							/>
+						</SettingRow>
+					</div>
+				</Card>
+			</Show>
+
+			<Card title="Internal network" description="How other services in the same project reach this one.">
+				<CopyField
+					value={`${current()?.internal_host ?? ""}${current()?.port ? `:${current()?.port}` : ""}`}
+				/>
+				<p class="hint">
+					Services in the same project share the <code>{current()?.network_name}</code> network. Services in other projects can't reach it.
+				</p>
+			</Card>
+
+			<SaveBar
+				dirty={dirty()}
+				saving={saving()}
+				onSave={() => void save()}
+				onReset={reset}
+				label="Unsaved networking changes"
+			/>
+		</div>
+	);
+};
+
 const ServiceNetworking = () => {
 	const ctx = useService();
+	if (!ctx.isApp()) return <ManagedNetworking />;
 	const [platform] = createResource(() => getSettings().catch(() => null));
 	const [certificates, { refetch: refetchCertificates }] = createResource(ctx.id, (id) =>
 		getServiceCertificates(id).catch(() => []),
@@ -502,16 +649,17 @@ const ServiceNetworking = () => {
 				>
 					<div class="space-y-2">
 						<Show when={mappings().length > 0}>
-							<div class="grid grid-cols-[1fr_1fr_110px_32px] gap-2 px-0.5 text-[12px] text-fg-subtle">
+							<div class="grid grid-cols-[1fr_1fr_110px_92px_32px] gap-2 px-0.5 text-[12px] text-fg-subtle">
 								<span>Server port</span>
 								<span>Container port</span>
 								<span>Protocol</span>
+								<span>Public</span>
 								<span />
 							</div>
 						</Show>
 						<Index each={mappings()}>
 							{(mapping, index) => (
-								<div class="grid grid-cols-[1fr_1fr_110px_32px] items-center gap-2">
+								<div class="grid grid-cols-[1fr_1fr_110px_92px_32px] items-center gap-2">
 									<Input
 										mono
 										inputmode="numeric"
@@ -563,6 +711,19 @@ const ServiceNetworking = () => {
 										<option value="tcp">TCP</option>
 										<option value="udp">UDP</option>
 									</Select>
+									<div class="flex justify-center">
+										<Switch
+											checked={Boolean(mapping().public)}
+											onChange={(value) =>
+												setMappings(
+													mappings().map((item, i) =>
+														i === index ? { ...item, public: value } : item,
+													),
+												)
+											}
+											label={`Public host port ${mapping().host_port}`}
+										/>
+									</div>
 									<button
 										type="button"
 										class="btn btn-ghost btn-icon hover:text-danger!"
@@ -578,7 +739,10 @@ const ServiceNetworking = () => {
 							variant="secondary"
 							size="sm"
 							onClick={() =>
-								setMappings([...mappings(), { host_port: 0, container_port: 0, protocol: "tcp" }])
+								setMappings([
+									...mappings(),
+									{ host_port: 0, container_port: 0, protocol: "tcp", public: false },
+								])
 							}
 						>
 							<Plus />

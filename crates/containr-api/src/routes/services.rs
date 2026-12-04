@@ -54,6 +54,10 @@ pub fn router() -> Router<AppState> {
             "/api/services/{id}/env/reveal",
             post(services::reveal_env_var),
         )
+        .route(
+            "/api/services/{id}/deploy-webhook-token/rotate",
+            post(services::rotate_deploy_webhook_token),
+        )
         .route("/api/services/{id}/logs", get(services::get_service_logs))
         .route(
             "/api/services/{id}/http-logs",

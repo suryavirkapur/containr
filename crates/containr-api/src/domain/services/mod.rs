@@ -32,7 +32,7 @@ use crate::handlers::deployments::{
 };
 use crate::security::{encrypt_value, resolve_encryption_secret};
 use crate::state::AppState;
-use containr_common::config::ProxyConfig;
+use containr_common::config::{ProxyConfig, RuntimeConfig};
 use containr_common::managed_services::{
     DatabaseType, ManagedDatabase, ManagedQueue, QueueType, ServiceStatus,
 };
@@ -42,6 +42,9 @@ use containr_common::models::{
     DeploymentStatus, EnvVar, HealthCheck, HttpRequestLog, LoginGate,
     LoginGateScope, PortMapping, PortProtocol, RestartPolicy, RolloutStrategy,
     ServiceDeployment, ServiceMount, ServiceRegistryAuth, ServiceType,
+};
+use containr_common::resource_limits::{
+    resolve_resource_limits, ResourceLimitResolution,
 };
 use containr_common::service_inventory::{
     ServiceInventoryItem, ServiceResourceKind,
@@ -77,6 +80,57 @@ fn default_tail() -> usize {
 }
 
 #[derive(Debug, Serialize, ToSchema)]
+pub struct ResourceLimitsResponse {
+    /// explicit memory limit stored on the service, if any
+    pub memory_limit_mb: Option<u64>,
+    /// explicit cpu limit stored on the service, if any
+    pub cpu_limit: Option<f64>,
+    /// explicit docker pids limit stored on the service, if any
+    pub pids_limit: Option<i64>,
+    /// true for services present before fallback limits were introduced
+    pub legacy_no_default_limits: bool,
+    /// whether fallback limits are enabled in containr.toml
+    pub fallback_limits_enabled: bool,
+    /// explicit, fallback, none, or legacy_none
+    pub memory_state: String,
+    /// explicit, fallback, none, or legacy_none
+    pub cpu_state: String,
+    /// explicit, fallback, none, or legacy_none
+    pub pids_state: String,
+    pub effective_memory_limit_mb: Option<u64>,
+    pub effective_cpu_limit: Option<f64>,
+    pub effective_pids_limit: Option<i64>,
+}
+
+impl ResourceLimitsResponse {
+    fn new(
+        resolution: &ResourceLimitResolution,
+        explicit_memory_bytes: Option<u64>,
+        explicit_cpu_limit: Option<f64>,
+        explicit_pids_limit: Option<i64>,
+        legacy_no_default_limits: bool,
+        runtime: &RuntimeConfig,
+    ) -> Self {
+        Self {
+            memory_limit_mb: explicit_memory_bytes
+                .map(|value| value / 1024 / 1024),
+            cpu_limit: explicit_cpu_limit,
+            pids_limit: explicit_pids_limit,
+            legacy_no_default_limits,
+            fallback_limits_enabled: runtime.fallback_limits_enabled,
+            memory_state: resolution.memory_source.as_str().to_string(),
+            cpu_state: resolution.cpu_source.as_str().to_string(),
+            pids_state: resolution.pids_source.as_str().to_string(),
+            effective_memory_limit_mb: resolution
+                .memory_limit_bytes
+                .map(|value| value / 1024 / 1024),
+            effective_cpu_limit: resolution.cpu_limit,
+            effective_pids_limit: resolution.pids_limit,
+        }
+    }
+}
+
+#[derive(Debug, Serialize, ToSchema)]
 pub struct InventoryServiceResponse {
     pub id: String,
     pub group_id: Option<String>,
@@ -95,8 +149,12 @@ pub struct InventoryServiceResponse {
     pub internal_host: Option<String>,
     pub port: Option<u16>,
     pub external_port: Option<u16>,
+    /// whether the external host port is reachable from other machines
+    pub external_port_public: bool,
     pub proxy_port: Option<u16>,
     pub proxy_external_port: Option<u16>,
+    /// whether the proxy host port is reachable from other machines
+    pub proxy_external_port_public: bool,
     pub public_ip: Option<String>,
     pub connection_string: Option<String>,
     pub proxy_connection_string: Option<String>,
@@ -106,6 +164,7 @@ pub struct InventoryServiceResponse {
     pub cloudflare_domains: Vec<String>,
     pub default_urls: Vec<String>,
     pub schedule: Option<String>,
+    pub resource_limits: ResourceLimitsResponse,
     pub notes: Option<String>,
     pub port_mappings: Vec<PortMappingResponse>,
     pub public_http: bool,
@@ -169,6 +228,8 @@ pub struct ServiceSettingsServiceResponse {
     pub replicas: u32,
     pub memory_limit_mb: Option<u64>,
     pub cpu_limit: Option<f64>,
+    pub pids_limit: Option<i64>,
+    pub legacy_no_default_limits: bool,
     pub depends_on: Vec<String>,
     pub health_check: Option<HealthCheckResponse>,
     pub restart_policy: String,
@@ -215,6 +276,8 @@ pub struct PortMappingResponse {
     pub container_port: u16,
     /// "tcp" or "udp"
     pub protocol: String,
+    /// true when reachable from other machines; false is loopback-only
+    pub public: bool,
 }
 
 impl From<&PortMapping> for PortMappingResponse {
@@ -223,6 +286,7 @@ impl From<&PortMapping> for PortMappingResponse {
             host_port: mapping.host_port,
             container_port: mapping.container_port,
             protocol: mapping.protocol.as_str().to_string(),
+            public: mapping.public,
         }
     }
 }
@@ -233,6 +297,8 @@ pub struct PortMappingRequest {
     pub container_port: u16,
     /// "tcp" (default) or "udp"
     pub protocol: Option<String>,
+    /// publish on all host interfaces. omitted/false means loopback-only.
+    pub public: Option<bool>,
 }
 
 #[derive(Debug, Clone, Deserialize, ToSchema)]
@@ -359,6 +425,44 @@ pub struct UpdateServiceRequest {
     pub rollout_strategy: Option<String>,
     pub auto_deploy: Option<AutoDeploySettingsRequest>,
     pub service: Option<ServiceRequest>,
+    /// direct host-port exposure for a managed database or queue. absent
+    /// leaves it unchanged; this field is not valid for app services.
+    pub networking: Option<ManagedNetworkingRequest>,
+    /// resource limits for a managed database or queue. absent leaves them
+    /// unchanged; null inside this object clears that explicit limit.
+    pub resources: Option<ManagedResourcesRequest>,
+}
+
+/// direct host-port exposure settings for managed databases and queues.
+/// port fields use tri-state semantics: absent keeps the current port, null
+/// unpublishes it, and a number publishes that host port. newly published
+/// ports are loopback-only unless the matching public flag is set to true.
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+pub struct ManagedNetworkingRequest {
+    #[serde(default, deserialize_with = "deserialize_present")]
+    #[schema(value_type = Option<u16>)]
+    pub external_port: Option<Option<u16>>,
+    pub external_port_public: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_present")]
+    #[schema(value_type = Option<u16>)]
+    pub proxy_external_port: Option<Option<u16>>,
+    pub proxy_external_port_public: Option<bool>,
+}
+
+/// explicit resource limits for managed databases and queues. fields are
+/// tri-state: absent keeps the current value, null clears it, and a number
+/// sets it. cleared values then follow the service's legacy/fallback state.
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+pub struct ManagedResourcesRequest {
+    #[serde(default, deserialize_with = "deserialize_present")]
+    #[schema(value_type = Option<u64>)]
+    pub memory_limit_mb: Option<Option<u64>>,
+    #[serde(default, deserialize_with = "deserialize_present")]
+    #[schema(value_type = Option<f64>)]
+    pub cpu_limit: Option<Option<f64>>,
+    #[serde(default, deserialize_with = "deserialize_present")]
+    #[schema(value_type = Option<i64>)]
+    pub pids_limit: Option<Option<i64>>,
 }
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
@@ -385,6 +489,13 @@ pub struct RevealEnvVarRequest {
 pub struct RevealEnvVarResponse {
     pub key: String,
     pub value: String,
+}
+
+/// newly rotated deploy webhook secret; shown only in this response
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct RotateDeployWebhookResponse {
+    pub webhook_token: String,
+    pub webhook_path: String,
 }
 
 #[derive(Debug, Clone, Deserialize, ToSchema)]
@@ -440,6 +551,8 @@ pub struct ServiceRequest {
     pub replicas: Option<u32>,
     pub memory_limit_mb: Option<u64>,
     pub cpu_limit: Option<f64>,
+    /// explicit docker pids limit; -1 means unlimited. omitted/null leaves it unset
+    pub pids_limit: Option<i64>,
     pub depends_on: Option<Vec<String>>,
     pub health_check: Option<HealthCheckRequest>,
     pub restart_policy: Option<String>,
@@ -500,6 +613,8 @@ pub enum CreateServiceRequest {
         version: Option<String>,
         memory_limit_mb: Option<u64>,
         cpu_limit: Option<f64>,
+        /// explicit docker pids limit; managed databases receive no fallback pids limit
+        pids_limit: Option<i64>,
         group_id: Option<String>,
     },
     /// creates one project with several image-based services
@@ -593,8 +708,17 @@ impl InventoryServiceResponse {
     fn from_inventory(
         service: &ServiceInventoryItem,
         proxy: &ProxyConfig,
+        runtime: &RuntimeConfig,
     ) -> Self {
         let public_ip = proxy.public_ip.as_deref();
+        let resource_resolution = resolve_resource_limits(
+            service.memory_limit,
+            service.cpu_limit,
+            service.pids_limit,
+            service.legacy_no_default_limits,
+            runtime,
+            service.resource_kind != ServiceResourceKind::ManagedDatabase,
+        );
         Self {
             id: service.id.to_string(),
             group_id: service.group_id.map(|value| value.to_string()),
@@ -609,8 +733,10 @@ impl InventoryServiceResponse {
             internal_host: service.internal_host.clone(),
             port: service.port,
             external_port: service.external_port,
+            external_port_public: service.external_port_public,
             proxy_port: service.proxy_port,
             proxy_external_port: service.proxy_external_port,
+            proxy_external_port_public: service.proxy_external_port_public,
             public_ip: normalize_public_ip(public_ip),
             connection_string: service.connection_string.clone(),
             proxy_connection_string: service.proxy_connection_string.clone(),
@@ -619,6 +745,14 @@ impl InventoryServiceResponse {
             cloudflare_domains: service.cloudflare_domains.clone(),
             default_urls: build_default_urls(service, proxy),
             schedule: service.schedule.clone(),
+            resource_limits: ResourceLimitsResponse::new(
+                &resource_resolution,
+                service.memory_limit,
+                service.cpu_limit,
+                service.pids_limit,
+                service.legacy_no_default_limits,
+                runtime,
+            ),
             notes: service.notes.clone(),
             port_mappings: service
                 .port_mappings
@@ -726,6 +860,7 @@ impl ServiceSvc {
                 version,
                 memory_limit_mb,
                 cpu_limit,
+                pids_limit,
                 group_id,
             } => {
                 self.create_template_service(
@@ -736,6 +871,7 @@ impl ServiceSvc {
                     version,
                     memory_limit_mb,
                     cpu_limit,
+                    pids_limit,
                     group_id,
                 )
                 .await?
@@ -772,7 +908,12 @@ impl ServiceSvc {
             },
         };
 
-        self.service_response(user_id, service_id, &config.proxy)
+        self.service_response(
+            user_id,
+            service_id,
+            &config.proxy,
+            &config.runtime,
+        )
     }
 
     pub async fn list_services(
@@ -792,7 +933,11 @@ impl ServiceSvc {
         Ok(inventory
             .iter()
             .map(|service| {
-                InventoryServiceResponse::from_inventory(service, &config.proxy)
+                InventoryServiceResponse::from_inventory(
+                    service,
+                    &config.proxy,
+                    &config.runtime,
+                )
             })
             .collect())
     }
@@ -803,7 +948,12 @@ impl ServiceSvc {
         service_id: Uuid,
     ) -> ApiResult<InventoryServiceResponse> {
         let config = self.state.config.read().await.clone();
-        self.service_response(user_id, service_id, &config.proxy)
+        self.service_response(
+            user_id,
+            service_id,
+            &config.proxy,
+            &config.runtime,
+        )
     }
 
     /// returns the real value of a (usually secret) environment variable.
@@ -866,6 +1016,32 @@ impl ServiceSvc {
         }
 
         Ok(settings_response(&app, &service))
+    }
+
+    /// rotates the deploy webhook token and returns the new secret once.
+    /// settings and mcp reads only ever expose the redacted form.
+    pub fn rotate_deploy_webhook_token(
+        &self,
+        user_id: Uuid,
+        service_id: Uuid,
+    ) -> ApiResult<RotateDeployWebhookResponse> {
+        let (mut app, service) =
+            resolve_owned_app_service_record(&self.state, user_id, service_id)?;
+        let secret = app.rotate_deploy_webhook_token();
+        app.updated_at = Utc::now();
+        self.state.db.save_app(&app).map_err(internal_error)?;
+        info!(
+            user_id = %user_id,
+            service_id = %service_id,
+            "rotated deploy webhook token"
+        );
+        Ok(RotateDeployWebhookResponse {
+            webhook_token: secret.clone(),
+            webhook_path: format!(
+                "/webhooks/deploy/{}?token={}",
+                service.id, secret
+            ),
+        })
     }
 
     /// resolves what an update would change without persisting anything:
@@ -987,7 +1163,7 @@ impl ServiceSvc {
         let previous_github_url = app.github_url.trim().to_string();
 
         if let Some(github_url) = req.github_url {
-            app.github_url = github_url.trim().to_string();
+            app.github_url = validate_source_url(&github_url)?.to_string();
         }
 
         if let Some(branch) = req.branch {
@@ -1023,7 +1199,7 @@ impl ServiceSvc {
             }
             if auto_deploy.regenerate_webhook_token == Some(true) {
                 app.deploy_webhook_token = None;
-                let _ = app.ensure_deploy_webhook_token();
+                app.ensure_deploy_webhook_token();
             }
         }
 
@@ -1093,12 +1269,233 @@ impl ServiceSvc {
         })
     }
 
+    /// applies direct host-port exposure changes for managed databases and
+    /// queues. running services are recreated immediately because docker port
+    /// bindings cannot be edited in place.
+    async fn update_managed_networking(
+        &self,
+        user_id: Uuid,
+        service_id: Uuid,
+        networking: ManagedNetworkingRequest,
+    ) -> ApiResult<InventoryServiceResponse> {
+        let config = self.state.config.read().await.clone();
+        match resolve_owned_service_record(&self.state, user_id, service_id)? {
+            OwnedServiceRecord::App { .. } => Err(bad_request(
+                "app services configure direct ports with service.port_mappings",
+            )),
+            OwnedServiceRecord::ManagedDatabase(mut database) => {
+                if database.db_type != DatabaseType::Postgresql
+                    && networking.proxy_external_port.is_some()
+                {
+                    return Err(bad_request(
+                        "only postgresql databases have a proxy port",
+                    ));
+                }
+                let old_ports = (
+                    database.external_port,
+                    database.external_port_public,
+                    database.proxy_external_port,
+                    database.proxy_external_port_public,
+                );
+                apply_managed_port(
+                    networking.external_port,
+                    networking.external_port_public,
+                    &mut database.external_port,
+                    &mut database.external_port_public,
+                )?;
+                apply_managed_port(
+                    networking.proxy_external_port,
+                    networking.proxy_external_port_public,
+                    &mut database.proxy_external_port,
+                    &mut database.proxy_external_port_public,
+                )?;
+                validate_managed_networking(
+                    &self.state,
+                    &config,
+                    database.id,
+                    database.external_port,
+                    database.proxy_external_port,
+                )?;
+                let new_ports = (
+                    database.external_port,
+                    database.external_port_public,
+                    database.proxy_external_port,
+                    database.proxy_external_port_public,
+                );
+                if new_ports != old_ports {
+                    database.updated_at = Utc::now();
+                    self.state
+                        .db
+                        .save_managed_database(&database)
+                        .map_err(internal_error)?;
+                    if database.status == ServiceStatus::Running {
+                        run_database_action(
+                            &self.state,
+                            ServiceAction::Restart,
+                            &mut database,
+                        )
+                        .await?;
+                    }
+                }
+                self.service_response(user_id, service_id, &config.proxy, &config.runtime)
+            }
+            OwnedServiceRecord::ManagedQueue(mut queue) => {
+                if networking.proxy_external_port.is_some()
+                    || networking.proxy_external_port_public.is_some()
+                {
+                    return Err(bad_request("queues do not have a proxy port"));
+                }
+                let old_ports = (queue.external_port, queue.external_port_public);
+                apply_managed_port(
+                    networking.external_port,
+                    networking.external_port_public,
+                    &mut queue.external_port,
+                    &mut queue.external_port_public,
+                )?;
+                validate_managed_networking(
+                    &self.state,
+                    &config,
+                    queue.id,
+                    queue.external_port,
+                    None,
+                )?;
+                let new_ports = (queue.external_port, queue.external_port_public);
+                if new_ports != old_ports {
+                    queue.updated_at = Utc::now();
+                    self.state
+                        .db
+                        .save_managed_queue(&queue)
+                        .map_err(internal_error)?;
+                    if queue.status == ServiceStatus::Running {
+                        run_queue_action(
+                            &self.state,
+                            ServiceAction::Restart,
+                            &mut queue,
+                        )
+                        .await?;
+                    }
+                }
+                self.service_response(user_id, service_id, &config.proxy, &config.runtime)
+            }
+        }
+    }
+
+    /// applies explicit resource limit changes to a managed database or
+    /// queue. running services are recreated because docker resource limits
+    /// cannot be edited in place.
+    async fn update_managed_resources(
+        &self,
+        user_id: Uuid,
+        service_id: Uuid,
+        resources: ManagedResourcesRequest,
+    ) -> ApiResult<InventoryServiceResponse> {
+        let config = self.state.config.read().await.clone();
+        match resolve_owned_service_record(&self.state, user_id, service_id)? {
+            OwnedServiceRecord::App { .. } => Err(bad_request(
+                "app services configure resources with service memory_limit_mb, cpu_limit and pids_limit",
+            )),
+            OwnedServiceRecord::ManagedDatabase(mut database) => {
+                let changed = apply_managed_resources(
+                    &resources,
+                    &mut database.memory_limit,
+                    &mut database.cpu_limit,
+                    &mut database.pids_limit,
+                )?;
+                if changed {
+                    if database.memory_limit.is_some()
+                        || database.cpu_limit.is_some()
+                        || database.pids_limit.is_some()
+                    {
+                        database.legacy_no_default_limits = false;
+                    }
+                    database.updated_at = Utc::now();
+                    self.state
+                        .db
+                        .save_managed_database(&database)
+                        .map_err(internal_error)?;
+                    if database.status == ServiceStatus::Running {
+                        run_database_action(
+                            &self.state,
+                            ServiceAction::Restart,
+                            &mut database,
+                        )
+                        .await?;
+                    }
+                }
+                self.service_response(user_id, service_id, &config.proxy, &config.runtime)
+            }
+            OwnedServiceRecord::ManagedQueue(mut queue) => {
+                let changed = apply_managed_resources(
+                    &resources,
+                    &mut queue.memory_limit,
+                    &mut queue.cpu_limit,
+                    &mut queue.pids_limit,
+                )?;
+                if changed {
+                    if queue.memory_limit.is_some()
+                        || queue.cpu_limit.is_some()
+                        || queue.pids_limit.is_some()
+                    {
+                        queue.legacy_no_default_limits = false;
+                    }
+                    queue.updated_at = Utc::now();
+                    self.state
+                        .db
+                        .save_managed_queue(&queue)
+                        .map_err(internal_error)?;
+                    if queue.status == ServiceStatus::Running {
+                        run_queue_action(
+                            &self.state,
+                            ServiceAction::Restart,
+                            &mut queue,
+                        )
+                        .await?;
+                    }
+                }
+                self.service_response(user_id, service_id, &config.proxy, &config.runtime)
+            }
+        }
+    }
+
     pub async fn update_service(
         &self,
         user_id: Uuid,
         service_id: Uuid,
         req: UpdateServiceRequest,
     ) -> ApiResult<InventoryServiceResponse> {
+        if let Some(resources) = req.resources.clone() {
+            if req.networking.is_some()
+                || req.github_url.is_some()
+                || req.branch.is_some()
+                || req.env_vars.is_some()
+                || req.rollout_strategy.is_some()
+                || req.auto_deploy.is_some()
+                || req.service.is_some()
+            {
+                return Err(bad_request(
+                    "managed resources must be updated in their own request",
+                ));
+            }
+            return self
+                .update_managed_resources(user_id, service_id, resources)
+                .await;
+        }
+        if let Some(networking) = req.networking.clone() {
+            if req.github_url.is_some()
+                || req.branch.is_some()
+                || req.env_vars.is_some()
+                || req.rollout_strategy.is_some()
+                || req.auto_deploy.is_some()
+                || req.service.is_some()
+            {
+                return Err(bad_request(
+                    "managed networking cannot be updated in the same request as app service settings",
+                ));
+            }
+            return self
+                .update_managed_networking(user_id, service_id, networking)
+                .await;
+        }
         let config = self.state.config.read().await.clone();
         let plan = self.plan_service_update(user_id, service_id, req).await?;
         let ServiceUpdatePlan {
@@ -1143,7 +1540,12 @@ impl ServiceSvc {
             }
         }
 
-        self.service_response(user_id, updated_service.id, &config.proxy)
+        self.service_response(
+            user_id,
+            updated_service.id,
+            &config.proxy,
+            &config.runtime,
+        )
     }
 
     pub async fn get_service_logs(
@@ -1275,7 +1677,12 @@ impl ServiceSvc {
             }
         }
 
-        self.service_response(user_id, service_id, &config.proxy)
+        self.service_response(
+            user_id,
+            service_id,
+            &config.proxy,
+            &config.runtime,
+        )
     }
 
     pub async fn delete_service(
@@ -1685,6 +2092,7 @@ impl ServiceSvc {
             service.name = name.clone();
         }
 
+        let github_url = validate_source_url(&github_url)?.to_string();
         let mut app = App::new(name, github_url, user_id);
         if let Some(branch) = branch {
             app.branch = branch;
@@ -1785,6 +2193,7 @@ impl ServiceSvc {
         version: Option<String>,
         memory_limit_mb: Option<u64>,
         cpu_limit: Option<f64>,
+        pids_limit: Option<i64>,
         group_id: Option<String>,
     ) -> ApiResult<Uuid> {
         if name.is_empty() || name.len() > 64 {
@@ -1818,11 +2227,12 @@ impl ServiceSvc {
                 queue.version = version;
             }
             if let Some(memory_limit_mb) = memory_limit_mb {
-                queue.memory_limit = memory_limit_mb * 1024 * 1024;
+                queue.memory_limit = Some(memory_limit_mb * 1024 * 1024);
             }
             if let Some(cpu_limit) = cpu_limit {
-                queue.cpu_limit = cpu_limit;
+                queue.cpu_limit = Some(cpu_limit);
             }
+            queue.pids_limit = pids_limit;
             queue.group_id =
                 resolve_group_id(&self.state, user_id, group_id.as_deref())?;
 
@@ -1863,11 +2273,12 @@ impl ServiceSvc {
             database.version = version;
         }
         if let Some(memory_limit_mb) = memory_limit_mb {
-            database.memory_limit = memory_limit_mb * 1024 * 1024;
+            database.memory_limit = Some(memory_limit_mb * 1024 * 1024);
         }
         if let Some(cpu_limit) = cpu_limit {
-            database.cpu_limit = cpu_limit;
+            database.cpu_limit = Some(cpu_limit);
         }
+        database.pids_limit = pids_limit;
         database.group_id =
             resolve_group_id(&self.state, user_id, group_id.as_deref())?;
         mark_database_starting(&mut database);
@@ -1966,6 +2377,7 @@ impl ServiceSvc {
         }
 
         if let Some(github_url) = non_empty(addition.github_url) {
+            let github_url = validate_source_url(&github_url)?.to_string();
             let current = app.github_url.trim();
             if current.is_empty() {
                 app.github_url = github_url;
@@ -2225,7 +2637,12 @@ impl ServiceSvc {
             }
         }
 
-        self.service_response(user_id, service_id, &config.proxy)
+        self.service_response(
+            user_id,
+            service_id,
+            &config.proxy,
+            &config.runtime,
+        )
     }
 
     /// queues a deployment that builds only this service from an extracted
@@ -2374,6 +2791,7 @@ impl ServiceSvc {
         user_id: Uuid,
         service_id: Uuid,
         proxy: &ProxyConfig,
+        runtime: &RuntimeConfig,
     ) -> ApiResult<InventoryServiceResponse> {
         let inventory = self
             .state
@@ -2389,7 +2807,9 @@ impl ServiceSvc {
                 )
             })?;
 
-        Ok(InventoryServiceResponse::from_inventory(&inventory, proxy))
+        Ok(InventoryServiceResponse::from_inventory(
+            &inventory, proxy, runtime,
+        ))
     }
 }
 
@@ -2683,7 +3103,11 @@ fn settings_response(
     app: &App,
     service: &ContainerService,
 ) -> ServiceSettingsResponse {
-    let webhook_token = app.deploy_webhook_token.clone().unwrap_or_default();
+    let webhook_configured = app
+        .deploy_webhook_token
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|value| !value.is_empty());
     ServiceSettingsResponse {
         service_id: service.id.to_string(),
         resource_kind: "app_service".to_string(),
@@ -2697,11 +3121,12 @@ fn settings_response(
             watch_paths: app.auto_deploy_watch_paths.clone(),
             cleanup_stale_deployments: app
                 .auto_deploy_cleanup_stale_deployments,
-            webhook_path: format!(
-                "/webhooks/deploy/{}?token={}",
-                service.id, webhook_token
-            ),
-            webhook_token,
+            webhook_path: format!("/webhooks/deploy/{}", service.id),
+            webhook_token: if webhook_configured {
+                SECRET_MASK.to_string()
+            } else {
+                String::new()
+            },
         },
         service: service_settings_service_response(service),
     }
@@ -2711,9 +3136,9 @@ fn settings_response(
 /// per key; anything else is compared whole
 const KEYED_ARRAY_FIELDS: &[&str] = &["key", "name", "path"];
 
-fn keyed_array<'a>(
-    items: &'a [serde_json::Value],
-) -> Option<std::collections::BTreeMap<String, &'a serde_json::Value>> {
+fn keyed_array(
+    items: &[serde_json::Value],
+) -> Option<std::collections::BTreeMap<String, &serde_json::Value>> {
     if items.is_empty() {
         return None;
     }
@@ -2840,6 +3265,8 @@ fn service_settings_service_response(
         replicas: service.replicas,
         memory_limit_mb: service.memory_limit.map(|value| value / 1024 / 1024),
         cpu_limit: service.cpu_limit,
+        pids_limit: service.pids_limit,
+        legacy_no_default_limits: service.legacy_no_default_limits,
         depends_on: service.depends_on.clone(),
         health_check: service.health_check.as_ref().map(|health_check| {
             HealthCheckResponse {
@@ -2947,6 +3374,7 @@ fn service_request_from_model(service: &ContainerService) -> ServiceRequest {
         replicas: Some(service.replicas),
         memory_limit_mb: service.memory_limit.map(|value| value / 1024 / 1024),
         cpu_limit: service.cpu_limit,
+        pids_limit: service.pids_limit,
         depends_on: if service.depends_on.is_empty() {
             None
         } else {
@@ -3043,6 +3471,7 @@ fn service_request_from_model(service: &ContainerService) -> ServiceRequest {
                     host_port: mapping.host_port,
                     container_port: mapping.container_port,
                     protocol: Some(mapping.protocol.as_str().to_string()),
+                    public: Some(mapping.public),
                 })
                 .collect(),
         ),
@@ -3424,6 +3853,7 @@ fn resolve_port_mappings(
             host_port: request.host_port,
             container_port: request.container_port,
             protocol,
+            public: request.public.unwrap_or(false),
         });
     }
 
@@ -3432,6 +3862,139 @@ fn resolve_port_mappings(
     }
 
     Ok(mappings)
+}
+
+fn validate_pids_limit(value: Option<i64>) -> ApiResult<Option<i64>> {
+    if let Some(limit) = value {
+        if limit == 0 || limit < -1 {
+            return Err(bad_request(
+                "pids_limit must be positive, or -1 for unlimited",
+            ));
+        }
+    }
+    Ok(value)
+}
+
+/// applies tri-state managed resource updates; true when anything changed
+fn apply_managed_resources(
+    request: &ManagedResourcesRequest,
+    memory_limit: &mut Option<u64>,
+    cpu_limit: &mut Option<f64>,
+    pids_limit: &mut Option<i64>,
+) -> ApiResult<bool> {
+    let before = (*memory_limit, *cpu_limit, *pids_limit);
+    if let Some(value) = request.memory_limit_mb {
+        *memory_limit = value.map(|limit| limit * 1024 * 1024);
+    }
+    if let Some(value) = request.cpu_limit {
+        *cpu_limit = value;
+    }
+    if let Some(value) = request.pids_limit {
+        *pids_limit = validate_pids_limit(value)?;
+    }
+    Ok(before != (*memory_limit, *cpu_limit, *pids_limit))
+}
+
+/// resolves one managed external port. changing or clearing a port resets
+/// it to private unless the request explicitly carries a public flag.
+fn apply_managed_port(
+    requested_port: Option<Option<u16>>,
+    requested_public: Option<bool>,
+    current_port: &mut Option<u16>,
+    current_public: &mut bool,
+) -> ApiResult<()> {
+    let next_port = match requested_port {
+        None => *current_port,
+        Some(None) => None,
+        Some(Some(port)) => {
+            if port == 0 {
+                return Err(bad_request(
+                    "external ports must be between 1 and 65535",
+                ));
+            }
+            Some(port)
+        }
+    };
+    let changed = next_port != *current_port;
+    let next_public = if next_port.is_none() {
+        false
+    } else if let Some(public) = requested_public {
+        public
+    } else if changed {
+        false
+    } else {
+        *current_public
+    };
+    *current_port = next_port;
+    *current_public = next_public;
+    Ok(())
+}
+
+/// rejects reserved or already allocated tcp host ports for managed services
+fn validate_managed_networking(
+    state: &AppState,
+    config: &Config,
+    service_id: Uuid,
+    external_port: Option<u16>,
+    proxy_external_port: Option<u16>,
+) -> ApiResult<()> {
+    if external_port.is_some() && external_port == proxy_external_port {
+        return Err(bad_request(
+            "database and proxy external ports must be different",
+        ));
+    }
+
+    let reserved = [
+        config.proxy.http_port,
+        config.proxy.https_port,
+        config.server.port,
+    ];
+    for port in [external_port, proxy_external_port].into_iter().flatten() {
+        if reserved.contains(&port) {
+            return Err(bad_request(format!(
+                "host port {} is reserved for containr",
+                port
+            )));
+        }
+        for app in state.db.list_apps().map_err(internal_error)? {
+            for service in &app.services {
+                if service
+                    .port_mappings
+                    .iter()
+                    .any(|mapping| mapping.host_port == port)
+                {
+                    return Err(conflict(format!(
+                        "host port {} is already mapped by an app service",
+                        port
+                    )));
+                }
+            }
+        }
+        for database in
+            state.db.list_managed_databases().map_err(internal_error)?
+        {
+            if database.id != service_id
+                && [database.external_port, database.proxy_external_port]
+                    .into_iter()
+                    .flatten()
+                    .any(|used| used == port)
+            {
+                return Err(conflict(format!(
+                    "host port {} is already mapped by another database",
+                    port
+                )));
+            }
+        }
+        for queue in state.db.list_managed_queues().map_err(internal_error)? {
+            if queue.id != service_id && queue.external_port == Some(port) {
+                return Err(conflict(format!(
+                    "host port {} is already mapped by a queue",
+                    port
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// rejects host ports reserved by containr or mapped by another service
@@ -3488,6 +4051,32 @@ fn validate_port_mappings(
                     )));
                 }
             }
+        }
+    }
+
+    for port in seen.keys().map(|(port, _)| *port) {
+        let database_conflict = state
+            .db
+            .list_managed_databases()
+            .map_err(internal_error)?
+            .into_iter()
+            .any(|database| {
+                [database.external_port, database.proxy_external_port]
+                    .into_iter()
+                    .flatten()
+                    .any(|used| used == port)
+            });
+        let queue_conflict = state
+            .db
+            .list_managed_queues()
+            .map_err(internal_error)?
+            .into_iter()
+            .any(|queue| queue.external_port == Some(port));
+        if database_conflict || queue_conflict {
+            return Err(conflict(format!(
+                "host port {} is already mapped by a managed service",
+                port
+            )));
         }
     }
 
@@ -4111,6 +4700,13 @@ fn build_services(
         service.replicas = request.replicas.unwrap_or(1);
         service.memory_limit = request.memory_limit_mb.map(|m| m * 1024 * 1024);
         service.cpu_limit = request.cpu_limit;
+        service.pids_limit = validate_pids_limit(request.pids_limit)?;
+        if service.memory_limit.is_some()
+            || service.cpu_limit.is_some()
+            || service.pids_limit.is_some()
+        {
+            service.legacy_no_default_limits = false;
+        }
         service.depends_on = request.depends_on.unwrap_or_default();
         service.registry_auth = build_service_registry_auth(
             config,
@@ -4354,7 +4950,8 @@ async fn validate_app_service_domains(
     }
 
     if !cloudflare_domains.is_empty() {
-        validate_cloudflare_domains(state, &cloudflare_domains).await?;
+        validate_cloudflare_domains(state, &cloudflare_domains, app.owner_id)
+            .await?;
     }
 
     for domain in domains.iter().chain(cloudflare_domains.iter()) {
@@ -4382,6 +4979,7 @@ async fn validate_app_service_domains(
 async fn validate_cloudflare_domains(
     state: &AppState,
     domains: &[String],
+    owner_id: Uuid,
 ) -> ApiResult<()> {
     let connected = state
         .db
@@ -4397,6 +4995,24 @@ async fn validate_cloudflare_domains(
                         .to_string(),
             }),
         ));
+    }
+
+    for domain in domains {
+        if !state
+            .db
+            .cloudflare_domain_allowed(owner_id, domain)
+            .map_err(internal_error)?
+        {
+            return Err((
+                StatusCode::FORBIDDEN,
+                Json(ErrorResponse {
+                    error: format!(
+                        "no cloudflare domain grant allows {} for this service                          owner; ask an admin to grant the domain first",
+                        domain
+                    ),
+                }),
+            ));
+        }
     }
 
     let Some(manager) = &state.cloudflare else {
@@ -5340,6 +5956,20 @@ async fn run_queue_action(
     Ok(())
 }
 
+/// trims and validates a repository url from user input. empty values
+/// pass through (a service can defer source configuration); anything
+/// else must be an https url to a public host
+fn validate_source_url(input: &str) -> ApiResult<&str> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return Ok("");
+    }
+    containr_common::git_url::validate_git_source_url(trimmed).map_err(
+        |reason| bad_request(format!("invalid repository url: {}", reason)),
+    )?;
+    Ok(trimmed)
+}
+
 fn resolve_rollout_strategy(
     override_value: Option<&str>,
     default_value: RolloutStrategy,
@@ -5623,6 +6253,7 @@ mod services_test {
                 host_port: host,
                 container_port: container,
                 protocol: proto.map(ToOwned::to_owned),
+                public: None,
             }
         }
 
@@ -5684,6 +6315,19 @@ mod services_test {
             assert_eq!(parsed.len(), 3);
             assert_eq!(parsed[0].protocol, PortProtocol::Tcp);
             assert_eq!(parsed[1].protocol, PortProtocol::Udp);
+            assert!(!parsed[0].public);
+            assert!(!parsed[1].public);
+
+            let public = resolve_port_mappings(
+                Some(vec![PortMappingRequest {
+                    public: Some(true),
+                    ..mapping(2223, 22, None)
+                }]),
+                &[],
+                ServiceType::WebService,
+            )
+            .expect("public mapping");
+            assert!(public[0].public);
 
             let existing = parsed.clone();
             assert_eq!(
@@ -5714,6 +6358,57 @@ mod services_test {
         }
 
         #[test]
+        fn managed_ports_default_private_and_toggle_explicitly() {
+            let mut port = Some(15432);
+            let mut public = true;
+            super::super::apply_managed_port(
+                None,
+                None,
+                &mut port,
+                &mut public,
+            )
+            .expect("keep");
+            assert_eq!(port, Some(15432));
+            assert!(public);
+
+            super::super::apply_managed_port(
+                Some(Some(15433)),
+                None,
+                &mut port,
+                &mut public,
+            )
+            .expect("new port");
+            assert_eq!(port, Some(15433));
+            assert!(!public);
+
+            super::super::apply_managed_port(
+                None,
+                Some(true),
+                &mut port,
+                &mut public,
+            )
+            .expect("make public");
+            assert!(public);
+            super::super::apply_managed_port(
+                None,
+                Some(false),
+                &mut port,
+                &mut public,
+            )
+            .expect("make private");
+            assert!(!public);
+            super::super::apply_managed_port(
+                Some(None),
+                None,
+                &mut port,
+                &mut public,
+            )
+            .expect("clear");
+            assert_eq!(port, None);
+            assert!(!public);
+        }
+
+        #[test]
         fn port_mappings_reject_reserved_and_taken_ports() {
             let (state, _dir) = state();
             let config = Config::default();
@@ -5721,6 +6416,7 @@ mod services_test {
                 host_port: host,
                 container_port: 80,
                 protocol: PortProtocol::Tcp,
+                public: true,
             };
 
             for reserved in [
@@ -5898,6 +6594,111 @@ mod services_test {
                     ask("POSTGRES_PASSWORD", None)
                 )
                 .is_err());
+        }
+
+        #[tokio::test]
+        async fn webhook_settings_are_redacted_and_rotation_returns_secret_once(
+        ) {
+            use super::super::{settings_response, ServiceSvc};
+
+            let (state, _dir) = state();
+            let app = app_with_mappings(&state.db, Vec::new());
+            state.db.save_app(&app).expect("save app");
+            let service = app.services[0].clone();
+
+            let settings = settings_response(&app, &service);
+            assert_eq!(settings.auto_deploy.webhook_token, "********");
+            assert!(!settings.auto_deploy.webhook_path.contains("token="));
+
+            let rotated = ServiceSvc::new(state.clone())
+                .rotate_deploy_webhook_token(app.owner_id, service.id)
+                .expect("rotate");
+            assert!(rotated.webhook_path.contains("token="));
+            assert!(!rotated.webhook_token.is_empty());
+            let stored = state
+                .db
+                .get_app(app.id)
+                .expect("load")
+                .expect("app")
+                .deploy_webhook_token
+                .expect("hash");
+            assert_ne!(stored, rotated.webhook_token);
+            assert!(stored.starts_with("sha256:"));
+        }
+
+        #[tokio::test]
+        async fn cloudflare_domains_require_owner_grants_and_are_unique() {
+            use super::super::{validate_app_service_domains, ServiceSvc};
+            use chrono::Utc;
+            use containr_common::models::{
+                CloudflareDomainGrant, CloudflareSettings, ServiceType,
+            };
+
+            let (state, _dir) = state();
+            let mut first = app_with_mappings(&state.db, Vec::new());
+            first.services[0].service_type = ServiceType::WebService;
+            first.services[0].domains = vec!["app.example.com".to_string()];
+            first.services[0].cloudflare_domains =
+                vec!["app.example.com".to_string()];
+
+            state
+                .db
+                .save_cloudflare_settings(&CloudflareSettings {
+                    api_token: "enc:token".to_string(),
+                    account_id: "acct".to_string(),
+                    tunnel_id: Some("tunnel".to_string()),
+                    tunnel_name: Some("containr".to_string()),
+                    tunnel_token: Some("enc:tunnel".to_string()),
+                    created_at: Utc::now(),
+                    updated_at: Utc::now(),
+                })
+                .expect("cloudflare settings");
+
+            let error = validate_app_service_domains(
+                &state,
+                &Config::default(),
+                &first,
+            )
+            .await
+            .expect_err("missing grant");
+            assert_eq!(error.0, StatusCode::FORBIDDEN);
+
+            state
+                .db
+                .save_cloudflare_domain_grant(&CloudflareDomainGrant::new(
+                    first.owner_id,
+                    "example.com".to_string(),
+                    None,
+                ))
+                .expect("save grant");
+            validate_app_service_domains(&state, &Config::default(), &first)
+                .await
+                .expect("grant allows hostname");
+            state.db.save_app(&first).expect("save first app");
+
+            let mut second = app_with_mappings(&state.db, Vec::new());
+            second.services[0].service_type = ServiceType::WebService;
+            second.services[0].domains = vec!["app.example.com".to_string()];
+            second.services[0].cloudflare_domains =
+                vec!["app.example.com".to_string()];
+            state
+                .db
+                .save_cloudflare_domain_grant(&CloudflareDomainGrant::new(
+                    second.owner_id,
+                    "example.com".to_string(),
+                    None,
+                ))
+                .expect("save second grant");
+            let error = validate_app_service_domains(
+                &state,
+                &Config::default(),
+                &second,
+            )
+            .await
+            .expect_err("duplicate hostname");
+            assert_eq!(error.0, StatusCode::CONFLICT);
+
+            let _ = ServiceSvc::new(state.clone());
         }
 
         #[tokio::test]
@@ -6184,14 +6985,20 @@ mod services_test {
             internal_host: None,
             port: Some(80),
             external_port: None,
+            external_port_public: false,
             proxy_port: None,
             proxy_external_port: None,
+            proxy_external_port_public: false,
             connection_string: None,
             proxy_connection_string: None,
             domains: vec!["app.example.com".to_string()],
             http_only_domains: Vec::new(),
             cloudflare_domains: Vec::new(),
             schedule: None,
+            memory_limit: None,
+            cpu_limit: None,
+            pids_limit: None,
+            legacy_no_default_limits: false,
             notes: None,
             port_mappings: Vec::new(),
             public_http,

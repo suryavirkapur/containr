@@ -14,6 +14,10 @@ fn normalize_internal_host(host: &str) -> String {
     host.trim().trim_end_matches(".internal").to_string()
 }
 
+fn default_legacy_no_default_limits() -> bool {
+    true
+}
+
 /// supported database types
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -303,6 +307,9 @@ pub struct ManagedDatabase {
     pub port: u16,
     /// external port for host exposure (if enabled)
     pub external_port: Option<u16>,
+    /// publish the external port on all host interfaces instead of loopback
+    #[serde(default)]
+    pub external_port_public: bool,
     #[serde(default)]
     pub pitr_enabled: bool,
     #[serde(default)]
@@ -313,9 +320,22 @@ pub struct ManagedDatabase {
     pub proxy_enabled: bool,
     #[serde(default)]
     pub proxy_external_port: Option<u16>,
+    /// publish the proxy external port on all host interfaces
+    #[serde(default)]
+    pub proxy_external_port_public: bool,
     pub credentials: DatabaseCredentials,
-    pub memory_limit: u64,
-    pub cpu_limit: f64,
+    #[serde(default)]
+    pub memory_limit: Option<u64>,
+    #[serde(default)]
+    pub cpu_limit: Option<f64>,
+    /// explicit docker pids limit; managed databases receive no fallback
+    /// pids limit because postgres forks a process per connection
+    #[serde(default)]
+    pub pids_limit: Option<i64>,
+    /// pre-upgrade services are grandfathered out of fallback limits. when
+    /// old serialized data omits the field, treat it as legacy.
+    #[serde(default = "default_legacy_no_default_limits")]
+    pub legacy_no_default_limits: bool,
     pub status: ServiceStatus,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -339,14 +359,18 @@ impl ManagedDatabase {
             internal_host: format!("db-{}", id),
             port: db_type.default_port(),
             external_port: None,
+            external_port_public: false,
             pitr_enabled: false,
             pitr_last_base_backup_at: None,
             pitr_last_base_backup_label: None,
             proxy_enabled: false,
             proxy_external_port: None,
+            proxy_external_port_public: false,
             credentials: DatabaseCredentials::generate(db_type),
-            memory_limit: db_type.default_memory_limit(),
-            cpu_limit: db_type.default_cpu_limit(),
+            memory_limit: None,
+            cpu_limit: None,
+            pids_limit: None,
+            legacy_no_default_limits: false,
             status: ServiceStatus::Pending,
             created_at: now,
             updated_at: now,
@@ -525,6 +549,11 @@ impl ManagedDatabase {
         self.pitr_root_path().join("basebackups")
     }
 
+    /// returns the host file used for the valkey password configuration
+    pub fn valkey_config_path(&self) -> PathBuf {
+        self.root_path().join("valkey.conf")
+    }
+
     /// returns the host directory used for pgdog config files
     pub fn proxy_config_path(&self) -> PathBuf {
         self.root_path().join("pgdog")
@@ -630,9 +659,21 @@ pub struct ManagedQueue {
     pub port: u16,
     #[serde(default)]
     pub external_port: Option<u16>,
+    /// publish the external port on all host interfaces instead of loopback
+    #[serde(default)]
+    pub external_port_public: bool,
     pub credentials: QueueCredentials,
-    pub memory_limit: u64,
-    pub cpu_limit: f64,
+    #[serde(default)]
+    pub memory_limit: Option<u64>,
+    #[serde(default)]
+    pub cpu_limit: Option<f64>,
+    /// explicit docker pids limit; -1 means unlimited
+    #[serde(default)]
+    pub pids_limit: Option<i64>,
+    /// pre-upgrade services are grandfathered out of fallback limits. when
+    /// old serialized data omits the field, treat it as legacy.
+    #[serde(default = "default_legacy_no_default_limits")]
+    pub legacy_no_default_limits: bool,
     pub status: ServiceStatus,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -656,9 +697,12 @@ impl ManagedQueue {
             internal_host: format!("queue-{}", id),
             port: queue_type.default_port(),
             external_port: None,
+            external_port_public: false,
             credentials: QueueCredentials::generate(queue_type),
-            memory_limit: queue_type.default_memory_limit(),
-            cpu_limit: queue_type.default_cpu_limit(),
+            memory_limit: None,
+            cpu_limit: None,
+            pids_limit: None,
+            legacy_no_default_limits: false,
             status: ServiceStatus::Pending,
             created_at: now,
             updated_at: now,

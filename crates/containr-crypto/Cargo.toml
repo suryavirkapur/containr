@@ -1,0 +1,14 @@
+[package]
+name = "containr-crypto"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+rustls = { workspace = true }
+ml-kem = { version = "0.3.4", default-features = false, features = ["alloc", "getrandom", "zeroize"] }
+ml-dsa = { version = "0.1.2", default-features = false, features = ["alloc", "getrandom", "zeroize"] }
+base64 = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+rcgen = { workspace = true }

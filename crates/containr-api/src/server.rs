@@ -63,6 +63,7 @@ pub async fn run_server(
         cloudflare,
     )?;
     let replay_state = state.clone();
+    updates::spawn_update_checker(state.clone());
 
     // cors layer
     let cors = if config_snapshot.security.cors_allowed_origins.is_empty() {
@@ -175,6 +176,24 @@ pub async fn run_server(
             "/api/cloudflare/zones",
             get(cloudflare::list_cloudflare_zones),
         )
+        .route(
+            "/api/cloudflare/domain-grants",
+            get(cloudflare::list_cloudflare_domain_grants)
+                .post(cloudflare::create_cloudflare_domain_grant),
+        )
+        .route(
+            "/api/cloudflare/domain-grants/{id}",
+            delete(cloudflare::delete_cloudflare_domain_grant),
+        )
+        .route(
+            "/api/cloudflare/takeover-grants",
+            get(cloudflare::list_cloudflare_takeover_grants)
+                .post(cloudflare::create_cloudflare_takeover_grant),
+        )
+        .route(
+            "/api/cloudflare/takeover-grants/{id}",
+            delete(cloudflare::delete_cloudflare_takeover_grant),
+        )
         .route("/api/github/status", get(github_repos::github_status))
         .route("/api/github/repos", get(github_repos::github_repos))
         .route(
@@ -264,7 +283,22 @@ pub async fn run_server(
             state,
             api_tokens::api_token_auth,
         ))
-        .layer(TraceLayer::new_for_http())
+        .layer(TraceLayer::new_for_http().make_span_with(
+            |request: &axum::http::Request<axum::body::Body>| {
+                // the default span logs the full uri, which can carry
+                // credentials in the query (exec tokens, webhook
+                // tokens, gate passwords) — scrub them first
+                let uri = containr_common::scrub::scrub_sensitive_query(
+                    &request.uri().to_string(),
+                );
+                tracing::info_span!(
+                    "request",
+                    method = %request.method(),
+                    uri = %uri,
+                    version = ?request.version(),
+                )
+            },
+        ))
         .layer(cors);
 
     let addr: SocketAddr = format!(
@@ -279,7 +313,12 @@ pub async fn run_server(
     // spawn server
     tokio::spawn(async move {
         let listener = tokio::net::TcpListener::bind(addr).await.unwrap();
-        axum::serve(listener, app).await.unwrap();
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .unwrap();
     });
 
     tokio::spawn(async move {

@@ -32,7 +32,7 @@ pub use error::{ClientError, Result};
 pub use image::{ImageInfo, ImageManager, RegistryCredentials};
 pub use queue_manager::QueueManager;
 pub use route_updates::ProxyRouteUpdate;
-pub use storage_manager::StorageManager;
+pub use storage_manager::{RustfsAdminClient, StorageManager};
 pub use worker::DeploymentWorker;
 
 // re-export from common

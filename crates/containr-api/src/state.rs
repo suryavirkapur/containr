@@ -36,13 +36,19 @@ pub struct AppState {
     pub deployment_tx: mpsc::Sender<DeploymentJob>,
     pub proxy_update_tx: Option<mpsc::Sender<ProxyRouteUpdate>>,
     pub oauth_states: Arc<DashMap<String, OAuthState>>,
+    /// failed-login tracker for the login endpoint's brute-force limit
+    pub login_limiter: crate::rate_limit::LoginRateLimiter,
     pub cert_request_tx: Option<mpsc::Sender<String>>,
     /// coordinates the cloudflare tunnel, dns records and the firewall
     pub cloudflare: Option<Arc<crate::cloudflare::CloudflareManager>>,
+    /// last successful periodic or manual update check
+    pub update_check:
+        Arc<RwLock<Option<crate::handlers::updates::UpdateCheckResponse>>>,
 }
 
 impl AppState {
     /// creates a new app state
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         config: Arc<RwLock<Config>>,
         config_path: PathBuf,
@@ -61,8 +67,10 @@ impl AppState {
             deployment_tx,
             proxy_update_tx,
             oauth_states: Arc::new(DashMap::new()),
+            login_limiter: crate::rate_limit::LoginRateLimiter::new(),
             cert_request_tx,
             cloudflare,
+            update_check: Arc::new(RwLock::new(None)),
         })
     }
 

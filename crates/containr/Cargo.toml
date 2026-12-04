@@ -19,6 +19,7 @@ openapi-only = ["containr-api/skip-web-build", "containr-proxy/skip-web-build"]
 
 [dependencies]
 containr-common = { path = "../containr-common" }
+containr-crypto = { path = "../containr-crypto" }
 containr-api = { path = "../containr-api" }
 containr-runtime = { path = "../containr-runtime" }
 containr-proxy = { path = "../containr-proxy" }
@@ -33,7 +34,6 @@ serde_json = { workspace = true }
 toml = { workspace = true }
 uuid = { workspace = true }
 chrono = { workspace = true }
-rustls = { workspace = true }
 reqwest = { workspace = true }
 
 clap = { version = "4", features = ["derive"] }

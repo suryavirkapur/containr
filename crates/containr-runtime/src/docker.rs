@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use bollard::container::LogOutput;
 use bollard::exec::{
@@ -30,6 +30,20 @@ use tokio::io::{AsyncWrite, AsyncWriteExt};
 use tracing::{error, info, warn};
 
 use crate::error::{ClientError, Result};
+use containr_common::config::RuntimeConfig;
+use containr_common::resource_limits::resolve_resource_limits;
+
+static RUNTIME_DEFAULTS: OnceLock<RuntimeConfig> = OnceLock::new();
+
+/// installs process-wide runtime defaults read from containr.toml. if not
+/// called (tests and helper processes), the built-in defaults apply.
+pub fn configure_runtime_defaults(config: RuntimeConfig) {
+    let _ = RUNTIME_DEFAULTS.set(config);
+}
+
+pub(crate) fn runtime_defaults() -> RuntimeConfig {
+    RUNTIME_DEFAULTS.get().cloned().unwrap_or_default()
+}
 
 pub const INTERNAL_NETWORK_NAME: &str = "containr-internal";
 
@@ -154,6 +168,8 @@ pub struct DockerPortMapping {
     pub container_port: u16,
     /// "tcp" or "udp"
     pub protocol: String,
+    /// publish on all host interfaces instead of loopback only
+    pub public: bool,
 }
 
 /// health check command configuration for docker
@@ -184,6 +200,10 @@ pub struct DockerContainerConfig {
     pub working_dir: Option<String>,
     pub memory_limit: Option<u64>,
     pub cpu_limit: Option<f64>,
+    /// explicit docker pids limit; fallback applies only to post-upgrade services
+    pub pids_limit: Option<i64>,
+    /// pre-upgrade services are grandfathered out of fallback limits
+    pub legacy_no_default_limits: bool,
     /// primary docker network to attach to during container creation
     pub network: Option<DockerNetworkAttachment>,
     /// bind mounts attached when the container starts
@@ -568,9 +588,29 @@ impl DockerContainerManager {
         };
 
         // build host config
+        let resources = resolve_resource_limits(
+            config.memory_limit,
+            config.cpu_limit,
+            config.pids_limit,
+            config.legacy_no_default_limits,
+            &runtime_defaults(),
+            true,
+        );
         let host_config = HostConfig {
-            memory: config.memory_limit.map(|m| m as i64),
-            nano_cpus: config.cpu_limit.map(|c| (c * 1_000_000_000.0) as i64),
+            memory: resources.memory_limit_bytes.map(|value| value as i64),
+            nano_cpus: resources
+                .cpu_limit
+                .map(|value| (value * 1_000_000_000.0) as i64),
+            pids_limit: resources.pids_limit,
+            security_opt: Some(vec!["no-new-privileges".to_string()]),
+            cap_drop: Some(vec![
+                "SYS_ADMIN".to_string(),
+                "SYS_MODULE".to_string(),
+                "SYS_RAWIO".to_string(),
+                "SYS_BOOT".to_string(),
+                "SYS_TIME".to_string(),
+                "MAC_ADMIN".to_string(),
+            ]),
             restart_policy,
             network_mode: config
                 .network
@@ -1325,7 +1365,14 @@ fn build_port_bindings(
     for mapping in port_mappings {
         let key = format!("{}/{}", mapping.container_port, mapping.protocol);
         let binding = PortBinding {
-            host_ip: None,
+            host_ip: Some(
+                if mapping.public {
+                    "0.0.0.0"
+                } else {
+                    "127.0.0.1"
+                }
+                .to_string(),
+            ),
             host_port: Some(mapping.host_port.to_string()),
         };
         match bindings.get_mut(&key) {
@@ -1481,11 +1528,13 @@ mod tests {
                 host_port: 2222,
                 container_port: 22,
                 protocol: "tcp".to_string(),
+                public: false,
             },
             DockerPortMapping {
                 host_port: 5353,
                 container_port: 53,
                 protocol: "udp".to_string(),
+                public: true,
             },
         ];
         let exposed = build_exposed_ports(80, &[], &mappings);
@@ -1497,6 +1546,12 @@ mod tests {
             .and_then(|value| value.as_ref())
             .expect("udp binding");
         assert_eq!(udp[0].host_port.as_deref(), Some("5353"));
+        assert_eq!(udp[0].host_ip.as_deref(), Some("0.0.0.0"));
+        let tcp = bindings
+            .get("22/tcp")
+            .and_then(|value| value.as_ref())
+            .expect("tcp binding");
+        assert_eq!(tcp[0].host_ip.as_deref(), Some("127.0.0.1"));
         assert!(build_port_bindings(&[]).is_none());
     }
 
@@ -1562,5 +1617,18 @@ mod tests {
         assert!(!unpack_seed_archive(&archive, &dest).expect("unpack"));
         assert!(dest.join("mine.txt").exists());
         assert!(!dest.join("conf.ini").exists());
+    }
+}
+
+#[cfg(test)]
+mod runtime_defaults_tests {
+    use super::*;
+
+    #[test]
+    fn runtime_defaults_apply_when_unset() {
+        let defaults = runtime_defaults();
+        assert_eq!(defaults.default_memory_limit_mb, 2048);
+        assert_eq!(defaults.default_cpu_limit, 2.0);
+        assert_eq!(defaults.pids_limit, 512);
     }
 }

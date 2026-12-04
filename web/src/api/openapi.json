@@ -396,6 +396,16 @@
                 }
               }
             }
+          },
+          "429": {
+            "description": "too many login attempts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         }
       }
@@ -983,6 +993,354 @@
           },
           "403": {
             "description": "forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/cloudflare/domain-grants": {
+      "get": {
+        "tags": [
+          "settings"
+        ],
+        "summary": "list admin-managed cloudflare domain grants",
+        "operationId": "list_cloudflare_domain_grants",
+        "responses": {
+          "200": {
+            "description": "domain grants",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CloudflareDomainGrantResponse"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "settings"
+        ],
+        "summary": "allow one owner's services to use a cloudflare domain or zone suffix",
+        "operationId": "create_cloudflare_domain_grant",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateCloudflareDomainGrantRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "domain grant created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CloudflareDomainGrantResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/cloudflare/domain-grants/{id}": {
+      "delete": {
+        "tags": [
+          "settings"
+        ],
+        "summary": "revoke a domain grant",
+        "operationId": "delete_cloudflare_domain_grant",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "grant id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "domain grant deleted"
+          },
+          "401": {
+            "description": "unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/cloudflare/takeover-grants": {
+      "get": {
+        "tags": [
+          "settings"
+        ],
+        "summary": "list exact-hostname dns takeover approvals",
+        "operationId": "list_cloudflare_takeover_grants",
+        "responses": {
+          "200": {
+            "description": "takeover grants",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CloudflareTakeoverGrantResponse"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "settings"
+        ],
+        "summary": "approve overwriting foreign dns records at one exact hostname once",
+        "operationId": "create_cloudflare_takeover_grant",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateCloudflareTakeoverGrantRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "takeover approved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CloudflareTakeoverGrantResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/cloudflare/takeover-grants/{id}": {
+      "delete": {
+        "tags": [
+          "settings"
+        ],
+        "summary": "revoke an exact-hostname dns takeover approval",
+        "operationId": "delete_cloudflare_takeover_grant",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "takeover grant id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "takeover grant deleted"
+          },
+          "401": {
+            "description": "unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "not found",
             "content": {
               "application/json": {
                 "schema": {
@@ -2851,6 +3209,73 @@
         ]
       }
     },
+    "/api/services/{id}/deploy-webhook-token/rotate": {
+      "post": {
+        "tags": [
+          "services"
+        ],
+        "operationId": "rotate_deploy_webhook_token",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "service id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "new deploy webhook secret, shown once",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RotateDeployWebhookResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "read-only token or wrong owner",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "service not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
     "/api/services/{id}/deploy/dockerfile": {
       "post": {
         "tags": [
@@ -4542,8 +4967,19 @@
         "tags": [
           "system"
         ],
-        "summary": "check github for a newer containr release (admin)",
+        "summary": "check for a newer containr release (admin)",
         "operationId": "check_update",
+        "parameters": [
+          {
+            "name": "force",
+            "in": "query",
+            "description": "contact the release source instead of returning the cached result",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "update status",
@@ -4576,7 +5012,7 @@
             }
           },
           "502": {
-            "description": "github error",
+            "description": "release source error",
             "content": {
               "application/json": {
                 "schema": {
@@ -4660,7 +5096,7 @@
             }
           },
           "502": {
-            "description": "github or download error",
+            "description": "release source or download error",
             "content": {
               "application/json": {
                 "schema": {
@@ -5244,6 +5680,37 @@
           }
         }
       },
+      "CloudflareDomainGrantResponse": {
+        "type": "object",
+        "description": "cloudflare domain grant as administered by an admin",
+        "required": [
+          "id",
+          "owner_id",
+          "domain",
+          "created_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string"
+          },
+          "domain": {
+            "type": "string",
+            "description": "domain or zone suffix; exact names and subdomains are allowed"
+          },
+          "id": {
+            "type": "string"
+          },
+          "owner_email": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "owner_id": {
+            "type": "string"
+          }
+        }
+      },
       "CloudflareDomainResponse": {
         "type": "object",
         "description": "how a cloudflare domain is doing after the last sync",
@@ -5343,6 +5810,36 @@
               "$ref": "#/components/schemas/CloudflareZoneResponse"
             },
             "description": "zones the account can manage, cached from the last sync"
+          }
+        }
+      },
+      "CloudflareTakeoverGrantResponse": {
+        "type": "object",
+        "description": "exact-hostname dns takeover approval",
+        "required": [
+          "id",
+          "owner_id",
+          "hostname",
+          "created_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string"
+          },
+          "hostname": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "owner_email": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "owner_id": {
+            "type": "string"
           }
         }
       },
@@ -5549,6 +6046,40 @@
           }
         }
       },
+      "CreateCloudflareDomainGrantRequest": {
+        "type": "object",
+        "required": [
+          "owner_id",
+          "domain"
+        ],
+        "properties": {
+          "domain": {
+            "type": "string",
+            "description": "domain or zone suffix, for example example.com or app.example.com"
+          },
+          "owner_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "CreateCloudflareTakeoverGrantRequest": {
+        "type": "object",
+        "required": [
+          "owner_id",
+          "hostname"
+        ],
+        "properties": {
+          "hostname": {
+            "type": "string",
+            "description": "exact hostname whose pre-existing dns records may be overwritten once"
+          },
+          "owner_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
       "CreateRegistryRequest": {
         "type": "object",
         "description": "registry credentials to save",
@@ -5664,6 +6195,14 @@
               },
               "name": {
                 "type": "string"
+              },
+              "pids_limit": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64",
+                "description": "explicit docker pids limit; managed databases receive no fallback pids limit"
               },
               "source": {
                 "type": "string",
@@ -6362,10 +6901,13 @@
           "name",
           "status",
           "network_name",
+          "external_port_public",
+          "proxy_external_port_public",
           "domains",
           "http_only_domains",
           "cloudflare_domains",
           "default_urls",
+          "resource_limits",
           "port_mappings",
           "public_http",
           "desired_instances",
@@ -6429,6 +6971,10 @@
             ],
             "format": "int32",
             "minimum": 0
+          },
+          "external_port_public": {
+            "type": "boolean",
+            "description": "whether the external host port is reachable from other machines"
           },
           "group_id": {
             "type": [
@@ -6516,6 +7062,10 @@
             "format": "int32",
             "minimum": 0
           },
+          "proxy_external_port_public": {
+            "type": "boolean",
+            "description": "whether the proxy host port is reachable from other machines"
+          },
           "proxy_port": {
             "type": [
               "integer",
@@ -6535,6 +7085,9 @@
           },
           "resource_kind": {
             "type": "string"
+          },
+          "resource_limits": {
+            "$ref": "#/components/schemas/ResourceLimitsResponse"
           },
           "running_instances": {
             "type": "integer",
@@ -6600,6 +7153,68 @@
           }
         }
       },
+      "ManagedNetworkingRequest": {
+        "type": "object",
+        "description": "direct host-port exposure settings for managed databases and queues.\nport fields use tri-state semantics: absent keeps the current port, null\nunpublishes it, and a number publishes that host port. newly published\nports are loopback-only unless the matching public flag is set to true.",
+        "properties": {
+          "external_port": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "external_port_public": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "proxy_external_port": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "proxy_external_port_public": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        }
+      },
+      "ManagedResourcesRequest": {
+        "type": "object",
+        "description": "explicit resource limits for managed databases and queues. fields are\ntri-state: absent keeps the current value, null clears it, and a number\nsets it. cleared values then follow the service's legacy/fallback state.",
+        "properties": {
+          "cpu_limit": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "memory_limit_mb": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "pids_limit": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          }
+        }
+      },
       "MoveServiceRequest": {
         "type": "object",
         "properties": {
@@ -6635,6 +7250,13 @@
               "null"
             ],
             "description": "\"tcp\" (default) or \"udp\""
+          },
+          "public": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "publish on all host interfaces. omitted/false means loopback-only."
           }
         }
       },
@@ -6643,7 +7265,8 @@
         "required": [
           "host_port",
           "container_port",
-          "protocol"
+          "protocol",
+          "public"
         ],
         "properties": {
           "container_port": {
@@ -6659,6 +7282,38 @@
           "protocol": {
             "type": "string",
             "description": "\"tcp\" or \"udp\""
+          },
+          "public": {
+            "type": "boolean",
+            "description": "true when reachable from other machines; false is loopback-only"
+          }
+        }
+      },
+      "PostQuantumTlsStatus": {
+        "type": "object",
+        "description": "post-quantum tls status of the process-default rustls provider",
+        "required": [
+          "hybrid_key_exchange_offered",
+          "key_exchange_groups"
+        ],
+        "properties": {
+          "hybrid_key_exchange_offered": {
+            "type": "boolean",
+            "description": "whether X25519MLKEM768 is offered by users of the process default"
+          },
+          "key_exchange_groups": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "key exchange groups offered in preference order"
+          },
+          "preferred_key_exchange_group": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "first key exchange group offered to capable peers"
           }
         }
       },
@@ -6845,6 +7500,85 @@
           }
         }
       },
+      "ResourceLimitsResponse": {
+        "type": "object",
+        "required": [
+          "legacy_no_default_limits",
+          "fallback_limits_enabled",
+          "memory_state",
+          "cpu_state",
+          "pids_state"
+        ],
+        "properties": {
+          "cpu_limit": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "explicit cpu limit stored on the service, if any"
+          },
+          "cpu_state": {
+            "type": "string",
+            "description": "explicit, fallback, none, or legacy_none"
+          },
+          "effective_cpu_limit": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "effective_memory_limit_mb": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "effective_pids_limit": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "fallback_limits_enabled": {
+            "type": "boolean",
+            "description": "whether fallback limits are enabled in containr.toml"
+          },
+          "legacy_no_default_limits": {
+            "type": "boolean",
+            "description": "true for services present before fallback limits were introduced"
+          },
+          "memory_limit_mb": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "explicit memory limit stored on the service, if any",
+            "minimum": 0
+          },
+          "memory_state": {
+            "type": "string",
+            "description": "explicit, fallback, none, or legacy_none"
+          },
+          "pids_limit": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "explicit docker pids limit stored on the service, if any"
+          },
+          "pids_state": {
+            "type": "string",
+            "description": "explicit, fallback, none, or legacy_none"
+          }
+        }
+      },
       "RevealEnvVarRequest": {
         "type": "object",
         "description": "asks for the stored value of one secret environment variable",
@@ -6898,6 +7632,22 @@
             "format": "int64",
             "description": "wait up to this many seconds for the deployment to finish before\nresponding (max 600); the response then shows the final status",
             "minimum": 0
+          }
+        }
+      },
+      "RotateDeployWebhookResponse": {
+        "type": "object",
+        "description": "newly rotated deploy webhook secret; shown only in this response",
+        "required": [
+          "webhook_token",
+          "webhook_path"
+        ],
+        "properties": {
+          "webhook_path": {
+            "type": "string"
+          },
+          "webhook_token": {
+            "type": "string"
           }
         }
       },
@@ -7275,6 +8025,14 @@
             ],
             "description": "free-text description (max 4000 chars). absent keeps the current\nvalue, null clears it"
           },
+          "pids_limit": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "explicit docker pids limit; -1 means unlimited. omitted/null leaves it unset"
+          },
           "port": {
             "type": "integer",
             "format": "int32",
@@ -7388,6 +8146,7 @@
           "cloudflare_domains",
           "additional_ports",
           "replicas",
+          "legacy_no_default_limits",
           "depends_on",
           "restart_policy",
           "env_vars",
@@ -7520,6 +8279,9 @@
               "null"
             ]
           },
+          "legacy_no_default_limits": {
+            "type": "boolean"
+          },
           "login_gate": {
             "oneOf": [
               {
@@ -7552,6 +8314,13 @@
               "string",
               "null"
             ]
+          },
+          "pids_limit": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
           },
           "port": {
             "type": "integer",
@@ -7755,7 +8524,8 @@
           "containers_running",
           "containers_total",
           "images",
-          "base_domain"
+          "base_domain",
+          "post_quantum_tls"
         ],
         "properties": {
           "base_domain": {
@@ -7799,6 +8569,9 @@
               "string",
               "null"
             ]
+          },
+          "post_quantum_tls": {
+            "$ref": "#/components/schemas/PostQuantumTlsStatus"
           },
           "public_ip": {
             "type": [
@@ -7884,10 +8657,14 @@
       },
       "UpdateCheckResponse": {
         "type": "object",
-        "description": "result of checking github for a newer release",
+        "description": "result of checking for a newer release",
         "required": [
           "current_version",
           "update_available",
+          "source",
+          "channel",
+          "checked_at",
+          "from_cache",
           "can_install"
         ],
         "properties": {
@@ -7895,8 +8672,20 @@
             "type": "boolean",
             "description": "whether this server can install the update itself"
           },
+          "channel": {
+            "type": "string",
+            "description": "configured update channel: `stable` or `prerelease`"
+          },
+          "checked_at": {
+            "type": "string",
+            "description": "rfc 3339 time when the server last contacted the release source"
+          },
           "current_version": {
             "type": "string"
+          },
+          "from_cache": {
+            "type": "boolean",
+            "description": "whether this response came from the server's cached periodic check"
           },
           "install_blocker": {
             "type": [
@@ -7910,7 +8699,7 @@
               "string",
               "null"
             ],
-            "description": "newest release version, without the leading `v`"
+            "description": "newest release version in the configured channel, without `v`"
           },
           "published_at": {
             "type": [
@@ -7936,6 +8725,10 @@
               "string",
               "null"
             ]
+          },
+          "source": {
+            "type": "string",
+            "description": "release source used for this check: `feed` or `github`"
           },
           "update_available": {
             "type": "boolean"
@@ -7987,6 +8780,28 @@
             "type": [
               "string",
               "null"
+            ]
+          },
+          "networking": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ManagedNetworkingRequest",
+                "description": "direct host-port exposure for a managed database or queue. absent\nleaves it unchanged; this field is not valid for app services."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "resources": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ManagedResourcesRequest",
+                "description": "resource limits for a managed database or queue. absent leaves them\nunchanged; null inside this object clears that explicit limit."
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "rollout_strategy": {

@@ -26,7 +26,10 @@ use crate::handlers::api_tokens::RequestScope;
 use crate::handlers::auth::require_authenticated_user;
 use crate::state::AppState;
 use containr_common::models::ApiTokenScope;
-use tools::{path_allowed, Tool, ToolCatalog, ToolSummary, API_REQUEST_TOOL};
+use tools::{
+    path_allowed, read_only_path_allowed, Tool, ToolCatalog, ToolSummary,
+    API_REQUEST_TOOL,
+};
 
 /// where the mcp endpoint is served
 pub const MCP_PATH: &str = "/mcp";
@@ -267,7 +270,14 @@ async fn call_tool(
         Ok(request) => request,
         Err(message) => return Ok(tool_error(&message)),
     };
-    let read_only_call = request.method == Method::GET;
+    let read_only_call = if tool.name == API_REQUEST_TOOL {
+        request.method == Method::GET
+            && read_only_path_allowed(
+                request.uri.split('?').next().unwrap_or(&request.uri),
+            )
+    } else {
+        tool.read_only
+    };
     if caller.scope.scope == ApiTokenScope::Read && !read_only_call {
         return Ok(tool_error(
             "this api token is read-only; create a full-access token to \

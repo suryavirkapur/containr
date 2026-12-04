@@ -11,14 +11,16 @@ mod client;
 mod daemon;
 mod firewall;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use base64::Engine;
 use chrono::{DateTime, Utc};
-use containr_common::models::CloudflareSettings;
+use containr_common::models::{
+    CloudflareDnsRecordOwnership, CloudflareSettings,
+};
 use containr_common::{Config, Database};
 use dashmap::DashSet;
 use rand::RngExt;
@@ -36,6 +38,7 @@ const CHILD_WATCH_SECS: u64 = 10;
 const RESYNC_SECS: u64 = 15 * 60;
 const RESTART_BACKOFF_SECS: u64 = 5;
 const ZONE_CACHE_SECS: u64 = 300;
+const MANAGED_DNS_COMMENT: &str = "managed by containr";
 
 /// per-domain outcome of the last sync, surfaced in the status endpoint
 #[derive(Debug, Clone)]
@@ -58,6 +61,13 @@ pub struct RuntimeStatus {
     pub domains: Vec<DomainStatus>,
     pub last_sync_at: Option<DateTime<Utc>>,
     pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+struct CloudflareDomainClaim {
+    domain: String,
+    owner_id: Uuid,
+    service_id: Uuid,
 }
 
 struct Inner {
@@ -287,9 +297,51 @@ impl CloudflareManager {
             return;
         };
 
-        let desired = self.cloudflare_domains();
-        let target = tunnel_target(&tunnel_id);
+        // the database is policy too: even if an invalid service row is
+        // written by hand, sync never routes names outside an owner's grant
+        let claims = self.cloudflare_domain_claims();
+        let mut counts: HashMap<String, usize> = HashMap::new();
+        for claim in &claims {
+            *counts.entry(claim.domain.clone()).or_insert(0) += 1;
+        }
+        let mut accepted = Vec::new();
+        let mut domain_status = Vec::new();
         let mut errors = Vec::new();
+        for claim in claims {
+            let error = if counts.get(&claim.domain).copied().unwrap_or(0) > 1 {
+                Some("hostname is claimed by more than one service".to_string())
+            } else {
+                match self
+                    .db
+                    .cloudflare_domain_allowed(claim.owner_id, &claim.domain)
+                {
+                    Ok(true) => None,
+                    Ok(false) => Some(format!(
+                        "owner has no cloudflare domain grant for {}",
+                        claim.domain
+                    )),
+                    Err(error) => Some(format!(
+                        "failed to check cloudflare domain grant: {}",
+                        error
+                    )),
+                }
+            };
+            if let Some(error) = error {
+                warn!(domain = %claim.domain, error = %error, "cloudflare hostname rejected");
+                domain_status.push(DomainStatus {
+                    domain: claim.domain,
+                    dns_ready: false,
+                    error: Some(error.clone()),
+                });
+                errors.push(error);
+            } else {
+                accepted.push(claim);
+            }
+        }
+
+        let desired: Vec<String> =
+            accepted.iter().map(|claim| claim.domain.clone()).collect();
+        let target = tunnel_target(&tunnel_id);
 
         let origin = format!("http://127.0.0.1:{}", config.proxy.http_port);
         if let Err(error) =
@@ -300,23 +352,22 @@ impl CloudflareManager {
         }
 
         let zones = self.zones(&client).await;
-        let mut domain_status = Vec::new();
-        for domain in &desired {
-            match zone_for(&zones, domain) {
+        for claim in &accepted {
+            match zone_for(&zones, &claim.domain) {
                 Some(zone) => {
                     match self
-                        .ensure_dns_record(&client, &zone.id, domain, &target)
+                        .ensure_dns_record(&client, &zone.id, claim, &target)
                         .await
                     {
                         Ok(()) => domain_status.push(DomainStatus {
-                            domain: domain.clone(),
+                            domain: claim.domain.clone(),
                             dns_ready: true,
                             error: None,
                         }),
                         Err(error) => {
-                            warn!(domain = %domain, error = %error, "dns record sync failed");
+                            warn!(domain = %claim.domain, error = %error, "dns record sync failed");
                             domain_status.push(DomainStatus {
-                                domain: domain.clone(),
+                                domain: claim.domain.clone(),
                                 dns_ready: false,
                                 error: Some(error.clone()),
                             });
@@ -328,13 +379,14 @@ impl CloudflareManager {
                     let error =
                         "no cloudflare zone covers this domain".to_string();
                     domain_status.push(DomainStatus {
-                        domain: domain.clone(),
+                        domain: claim.domain.clone(),
                         dns_ready: false,
                         error: Some(error),
                     });
                 }
             }
         }
+        domain_status.sort_by(|left, right| left.domain.cmp(&right.domain));
 
         if let Err(error) = self
             .remove_tunnel_dns(&client, &target, &desired_set(&desired))
@@ -388,6 +440,27 @@ impl CloudflareManager {
             firewall = firewall_active,
             "cloudflare sync complete"
         );
+    }
+
+    /// configured cloudflare hostnames with the service and owner claiming
+    /// them. duplicates are left in place so sync can reject all claimants.
+    fn cloudflare_domain_claims(&self) -> Vec<CloudflareDomainClaim> {
+        let mut claims = Vec::new();
+        if let Ok(apps) = self.db.list_apps() {
+            for app in apps {
+                for service in &app.services {
+                    for domain in service.cloudflare_domains() {
+                        claims.push(CloudflareDomainClaim {
+                            domain: normalize_domain(&domain),
+                            owner_id: app.owner_id,
+                            service_id: service.id,
+                        });
+                    }
+                }
+            }
+        }
+        claims.sort_by(|left, right| left.domain.cmp(&right.domain));
+        claims
     }
 
     /// every custom domain marked for cloudflare routing across all apps
@@ -503,21 +576,22 @@ impl CloudflareManager {
         }
     }
 
-    /// makes `domain` a proxied cname to the tunnel. a record already on
-    /// the name (say an a record from before the domain moved to the
-    /// tunnel) is rewritten in place rather than left to block the cname.
+    /// makes `domain` a proxied cname to the tunnel. pre-existing records
+    /// are only changed when containr owns them, or when an admin approved
+    /// a one-time exact-hostname takeover.
     async fn ensure_dns_record(
         &self,
         client: &CloudflareClient,
         zone_id: &str,
-        domain: &str,
+        claim: &CloudflareDomainClaim,
         target: &str,
     ) -> Result<(), String> {
+        let domain = normalize_domain(&claim.domain);
         let records = client.list_dns_records(zone_id).await?;
-        let existing: Vec<&DnsRecord> = records
-            .iter()
+        let existing: Vec<DnsRecord> = records
+            .into_iter()
             .filter(|record| {
-                record.name.eq_ignore_ascii_case(domain)
+                record.name.eq_ignore_ascii_case(&domain)
                     && matches!(
                         record.record_type.as_str(),
                         "A" | "AAAA" | "CNAME"
@@ -525,33 +599,126 @@ impl CloudflareManager {
             })
             .collect();
 
-        match plan_dns(&existing, target) {
-            DnsPlan::Ready => Ok(()),
-            DnsPlan::Create => {
-                client.create_dns_cname(zone_id, domain, target).await
-            }
-            DnsPlan::Replace { keep, remove } => {
-                // a cname cannot share its name, so extra records go first
-                for record in remove {
-                    info!(
-                        domain = %domain,
-                        record_type = %record.record_type,
-                        content = %record.content,
-                        "removing dns record in the way of the tunnel"
-                    );
-                    client.delete_dns_record(zone_id, &record.id).await?;
-                }
-                info!(
-                    domain = %domain,
-                    record_type = %keep.record_type,
-                    content = %keep.content,
-                    "pointing existing dns record at the tunnel"
-                );
-                client
-                    .update_dns_cname(zone_id, &keep.id, domain, target)
-                    .await
+        let mut owned_ids = HashSet::new();
+        for record in &existing {
+            if self
+                .db
+                .cloudflare_dns_record_owned(&domain, zone_id, &record.id)
+                .unwrap_or(false)
+            {
+                owned_ids.insert(record.id.clone());
             }
         }
+        let owned: Vec<usize> = existing
+            .iter()
+            .enumerate()
+            .filter_map(|(index, record)| {
+                record_owned_by_containr(record, target, &owned_ids)
+                    .then_some(index)
+            })
+            .collect();
+        let foreign: Vec<usize> = existing
+            .iter()
+            .enumerate()
+            .filter_map(|(index, record)| {
+                (!owned.contains(&index)
+                    && matches!(
+                        record.record_type.as_str(),
+                        "A" | "AAAA" | "CNAME"
+                    ))
+                .then_some(index)
+            })
+            .collect();
+
+        let takeover = !foreign.is_empty()
+            && self
+                .db
+                .cloudflare_takeover_allowed(claim.owner_id, &domain)
+                .unwrap_or(false);
+        if !foreign.is_empty() && !takeover {
+            return Err(format!(
+                "existing dns records at {} are not managed by containr; an \
+                 admin must approve takeover for this exact hostname",
+                domain
+            ));
+        }
+
+        if existing.is_empty() {
+            let created =
+                client.create_dns_cname(zone_id, &domain, target).await?;
+            self.save_dns_record_ownership(
+                &domain,
+                zone_id,
+                &created.id,
+                claim,
+            )?;
+            return Ok(());
+        }
+
+        let keep_index = owned
+            .iter()
+            .copied()
+            .find(|index| tunnel_targeted(&existing[*index], target))
+            .or_else(|| owned.first().copied())
+            .or_else(|| foreign.first().copied())
+            .ok_or_else(|| {
+                format!("no usable dns record found for {}", domain)
+            })?;
+        let keep = existing[keep_index].clone();
+
+        // a cname cannot share its name, so extra records go first. at this
+        // point they are either containr-owned or covered by the takeover.
+        for (index, record) in existing.iter().enumerate() {
+            if index == keep_index {
+                continue;
+            }
+            info!(
+                domain = %domain,
+                record_type = %record.record_type,
+                "removing dns record in the way of the tunnel"
+            );
+            client.delete_dns_record(zone_id, &record.id).await?;
+            let _ = self
+                .db
+                .delete_cloudflare_dns_record_ownership(&domain, &record.id);
+        }
+
+        let record_id = if tunnel_targeted(&keep, target) && keep.proxied {
+            keep.id
+        } else {
+            info!(domain = %domain, "pointing dns record at the tunnel");
+            client
+                .update_dns_cname(zone_id, &keep.id, &domain, target)
+                .await?
+                .id
+        };
+        self.save_dns_record_ownership(&domain, zone_id, &record_id, claim)?;
+        if takeover {
+            self.db
+                .consume_cloudflare_takeover_grant(claim.owner_id, &domain)
+                .map_err(|error| error.to_string())?;
+        }
+        Ok(())
+    }
+
+    fn save_dns_record_ownership(
+        &self,
+        domain: &str,
+        zone_id: &str,
+        record_id: &str,
+        claim: &CloudflareDomainClaim,
+    ) -> Result<(), String> {
+        self.db
+            .save_cloudflare_dns_record_ownership(
+                &CloudflareDnsRecordOwnership::new(
+                    domain.to_string(),
+                    zone_id.to_string(),
+                    record_id.to_string(),
+                    claim.service_id,
+                    claim.owner_id,
+                ),
+            )
+            .map_err(|error| error.to_string())
     }
 
     /// replaces the shared set of tunnel-ready domains with this sync's
@@ -567,7 +734,9 @@ impl CloudflareManager {
         }
     }
 
-    /// deletes cnames that point at this tunnel but are no longer wanted
+    /// deletes containr-owned cnames that point at this tunnel but are no
+    /// longer wanted. foreign records are left untouched even when they
+    /// happen to point at the tunnel target.
     async fn remove_tunnel_dns(
         &self,
         client: &CloudflareClient,
@@ -584,11 +753,27 @@ impl CloudflareManager {
                 {
                     continue;
                 }
+                let hostname = normalize_domain(&record.name);
+                let owned = self
+                    .db
+                    .cloudflare_dns_record_owned(
+                        &hostname, &zone.id, &record.id,
+                    )
+                    .unwrap_or(false)
+                    || has_managed_comment(&record);
+                if !owned {
+                    warn!(domain = %record.name, "leaving foreign tunnel-targeted dns record untouched");
+                    continue;
+                }
                 info!(domain = %record.name, "removing stale tunnel dns record");
                 if let Err(error) =
                     client.delete_dns_record(&zone.id, &record.id).await
                 {
                     warn!(domain = %record.name, error = %error, "failed to delete tunnel dns record");
+                } else {
+                    let _ = self.db.delete_cloudflare_dns_record_ownership(
+                        &hostname, &record.id,
+                    );
                 }
             }
         }
@@ -726,46 +911,29 @@ impl CloudflareManager {
     }
 }
 
-/// what to do with the a/aaaa/cname records already on a domain
-#[derive(Debug, PartialEq)]
-enum DnsPlan<'a> {
-    /// a proxied cname to the tunnel is already the only record
-    Ready,
-    /// nothing is on the name yet
-    Create,
-    /// rewrite `keep` as the tunnel cname after deleting `remove`
-    Replace {
-        keep: &'a DnsRecord,
-        remove: Vec<&'a DnsRecord>,
-    },
+fn tunnel_targeted(record: &DnsRecord, target: &str) -> bool {
+    record.record_type == "CNAME"
+        && record
+            .content
+            .trim_end_matches('.')
+            .eq_ignore_ascii_case(target)
 }
 
-fn plan_dns<'a>(existing: &[&'a DnsRecord], target: &str) -> DnsPlan<'a> {
-    let is_tunnel = |record: &DnsRecord| {
-        record.record_type == "CNAME"
-            && record
-                .content
-                .trim_end_matches('.')
-                .eq_ignore_ascii_case(target)
-    };
-    match existing {
-        [] => DnsPlan::Create,
-        [only] if is_tunnel(only) && only.proxied => DnsPlan::Ready,
-        _ => {
-            // prefer rewriting a record that already targets the tunnel
-            let keep = existing
-                .iter()
-                .copied()
-                .find(|record| is_tunnel(record))
-                .unwrap_or(existing[0]);
-            let remove = existing
-                .iter()
-                .copied()
-                .filter(|record| record.id != keep.id)
-                .collect();
-            DnsPlan::Replace { keep, remove }
-        }
-    }
+fn has_managed_comment(record: &DnsRecord) -> bool {
+    record.comment.as_deref() == Some(MANAGED_DNS_COMMENT)
+}
+
+/// ownership combines the local record-id table, the cloudflare comment
+/// containr writes, and the legacy migration case of a cname already
+/// pointing at this server's unique tunnel target.
+fn record_owned_by_containr(
+    record: &DnsRecord,
+    target: &str,
+    owned_ids: &HashSet<String>,
+) -> bool {
+    owned_ids.contains(&record.id)
+        || has_managed_comment(record)
+        || tunnel_targeted(record, target)
 }
 
 fn normalize_domain(domain: &str) -> String {
@@ -808,55 +976,57 @@ mod tests {
             record_type: kind.to_string(),
             content: content.to_string(),
             proxied,
+            comment: None,
         }
     }
 
     #[test]
-    fn empty_name_gets_a_new_cname() {
-        assert_eq!(plan_dns(&[], TARGET), DnsPlan::Create);
+    fn tunnel_target_matching_ignores_case_and_trailing_dot() {
+        let mut cname =
+            record("1", "CNAME", "TUNNEL-ID.cfargotunnel.com.", true);
+        assert!(tunnel_targeted(&cname, TARGET));
+        cname.record_type = "A".to_string();
+        assert!(!tunnel_targeted(&cname, TARGET));
     }
 
     #[test]
-    fn proxied_tunnel_cname_is_left_alone() {
-        let cname = record("1", "CNAME", TARGET, true);
-        assert_eq!(plan_dns(&[&cname], TARGET), DnsPlan::Ready);
+    fn ownership_requires_local_id_comment_or_legacy_tunnel_target() {
+        let foreign = record("1", "A", "203.0.113.7", false);
+        assert!(!record_owned_by_containr(&foreign, TARGET, &HashSet::new()));
+
+        let mut commented = foreign.clone();
+        commented.comment = Some(MANAGED_DNS_COMMENT.to_string());
+        assert!(record_owned_by_containr(
+            &commented,
+            TARGET,
+            &HashSet::new()
+        ));
+
+        assert!(record_owned_by_containr(
+            &foreign,
+            TARGET,
+            &HashSet::from(["1".to_string()])
+        ));
+
+        let legacy = record("2", "CNAME", TARGET, true);
+        assert!(record_owned_by_containr(&legacy, TARGET, &HashSet::new()));
     }
 
     #[test]
-    fn unproxied_tunnel_cname_is_rewritten() {
-        let cname = record("1", "CNAME", TARGET, false);
-        assert_eq!(
-            plan_dns(&[&cname], TARGET),
-            DnsPlan::Replace {
-                keep: &cname,
-                remove: Vec::new(),
-            }
-        );
-    }
-
-    #[test]
-    fn direct_a_record_is_taken_over() {
-        let a = record("1", "A", "203.0.113.7", false);
-        assert_eq!(
-            plan_dns(&[&a], TARGET),
-            DnsPlan::Replace {
-                keep: &a,
-                remove: Vec::new(),
-            }
-        );
-    }
-
-    #[test]
-    fn extra_records_are_removed_and_tunnel_cname_kept() {
-        let a = record("1", "A", "203.0.113.7", false);
-        let aaaa = record("2", "AAAA", "2001:db8::7", false);
-        let cname = record("3", "CNAME", "TUNNEL-ID.cfargotunnel.com.", true);
-        assert_eq!(
-            plan_dns(&[&a, &aaaa, &cname], TARGET),
-            DnsPlan::Replace {
-                keep: &cname,
-                remove: vec![&a, &aaaa],
-            }
-        );
+    fn hostname_matching_is_exact_or_subdomain_only() {
+        use containr_common::models::cloudflare_hostname_matches;
+        assert!(cloudflare_hostname_matches("example.com", "example.com"));
+        assert!(cloudflare_hostname_matches(
+            "app.example.com",
+            "example.com"
+        ));
+        assert!(!cloudflare_hostname_matches(
+            "badexample.com",
+            "example.com"
+        ));
+        assert!(!cloudflare_hostname_matches(
+            "example.com.evil",
+            "example.com"
+        ));
     }
 }

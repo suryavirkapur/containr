@@ -4,6 +4,7 @@ members = [
     "crates/containr",
     "crates/containr-cmd",
     "crates/containr-common",
+    "crates/containr-crypto",
     "crates/containr-api",
     "crates/containr-runtime",
     "crates/containr-proxy",

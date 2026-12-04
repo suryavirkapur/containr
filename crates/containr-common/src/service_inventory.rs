@@ -78,8 +78,10 @@ pub struct ServiceInventoryItem {
     pub internal_host: Option<String>,
     pub port: Option<u16>,
     pub external_port: Option<u16>,
+    pub external_port_public: bool,
     pub proxy_port: Option<u16>,
     pub proxy_external_port: Option<u16>,
+    pub proxy_external_port_public: bool,
     pub connection_string: Option<String>,
     pub proxy_connection_string: Option<String>,
     pub domains: Vec<String>,
@@ -87,6 +89,10 @@ pub struct ServiceInventoryItem {
     #[serde(default)]
     pub cloudflare_domains: Vec<String>,
     pub schedule: Option<String>,
+    pub memory_limit: Option<u64>,
+    pub cpu_limit: Option<f64>,
+    pub pids_limit: Option<i64>,
+    pub legacy_no_default_limits: bool,
     #[serde(default)]
     pub notes: Option<String>,
     #[serde(default)]

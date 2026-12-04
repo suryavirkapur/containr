@@ -6,6 +6,7 @@
 //! goes under `body`.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::OnceLock;
 
 use axum::http::Method;
 use serde::Serialize;
@@ -40,6 +41,45 @@ const EXCLUDED: &[&str] = &[
     "list_api_tokens",
     "create_api_token",
     "delete_api_token",
+];
+
+/// get operations a read-only token may use. this is deliberately an
+/// allow-list: adding a new get endpoint does not implicitly make it safe
+/// for a read-only token.
+const READ_ONLY_OPERATIONS: &[&str] = &[
+    "list_users",
+    "me",
+    "list_buckets",
+    "get_bucket",
+    "get_cloudflare_status",
+    "list_cloudflare_domain_grants",
+    "list_cloudflare_takeover_grants",
+    "list_cloudflare_zones",
+    "list_containers",
+    "list_volume_entries",
+    "get_container_logs",
+    "list_container_mounts",
+    "get_container_status",
+    "get_github_app",
+    "get_app_repos",
+    "list_projects",
+    "list_registries",
+    "list_services",
+    "get_service",
+    "get_certificate",
+    "list_service_deployments",
+    "get_service_deployment",
+    "get_service_deployment_logs",
+    "wait_for_service_deployment",
+    "list_service_http_logs",
+    "get_service_logs",
+    "get_service_metrics",
+    "get_service_settings",
+    "get_settings",
+    "get_disk_usage",
+    "get_system_info",
+    "get_system_stats",
+    "check_update",
 ];
 
 /// friendlier tool names for a few operation ids
@@ -259,9 +299,77 @@ pub fn path_allowed(path: &str) -> bool {
     if path.ends_with("/ws") || path.contains("/exec/token") {
         return false;
     }
-    !BLOCKED_PREFIXES
+    if BLOCKED_PREFIXES
         .iter()
         .any(|prefix| path.starts_with(prefix))
+    {
+        return false;
+    }
+    !excluded_paths()
+        .iter()
+        .any(|template| path_matches_template(path, template))
+}
+
+/// true when a read-only api token may call this path. safe operations are
+/// an explicit operation allow-list resolved to openapi path templates, so
+/// a state-changing or secret-returning get never becomes safe by accident.
+pub fn read_only_path_allowed(path: &str) -> bool {
+    path_allowed(path)
+        && read_only_paths()
+            .iter()
+            .any(|template| path_matches_template(path, template))
+}
+
+fn excluded_paths() -> &'static [String] {
+    static PATHS: OnceLock<Vec<String>> = OnceLock::new();
+    PATHS.get_or_init(|| operation_paths(EXCLUDED))
+}
+
+fn read_only_paths() -> &'static [String] {
+    static PATHS: OnceLock<Vec<String>> = OnceLock::new();
+    PATHS.get_or_init(|| operation_paths(READ_ONLY_OPERATIONS))
+}
+
+fn operation_paths(operation_ids: &[&str]) -> Vec<String> {
+    let Ok(doc) = serde_json::to_value(ApiDoc::openapi()) else {
+        return Vec::new();
+    };
+    let mut paths = Vec::new();
+    if let Some(items) = doc.get("paths").and_then(Value::as_object) {
+        for (path, item) in items {
+            for operation in
+                item.as_object().into_iter().flat_map(|v| v.values())
+            {
+                let Some(id) =
+                    operation.get("operationId").and_then(Value::as_str)
+                else {
+                    continue;
+                };
+                if operation_ids.contains(&id) && path.starts_with("/api/") {
+                    paths.push(path.clone());
+                }
+            }
+        }
+    }
+    paths
+}
+
+fn path_matches_template(path: &str, template: &str) -> bool {
+    let path = path.split('?').next().unwrap_or(path);
+    let actual: Vec<&str> = path.split('/').collect();
+    let expected: Vec<&str> = template.split('/').collect();
+    if actual.len() != expected.len() {
+        return false;
+    }
+    actual
+        .iter()
+        .zip(expected.iter())
+        .all(|(actual, expected)| {
+            (*expected == *actual)
+                || (expected.starts_with('{')
+                    && expected.ends_with('}')
+                    && !actual.is_empty())
+        })
 }
 
 fn build_tool(
@@ -380,7 +488,8 @@ fn build_tool(
         .and_then(Value::as_str)
         .unwrap_or("other")
         .to_string();
-    let read_only = method == Method::GET;
+    let read_only =
+        method == Method::GET && READ_ONLY_OPERATIONS.contains(&operation_id);
     let destructive = method == Method::DELETE
         || matches!(
             operation_id,
@@ -588,10 +697,19 @@ mod tests {
     }
 
     #[test]
-    fn read_only_tools_are_gets() {
+    fn read_only_tools_are_explicitly_allowlisted() {
         for tool in catalog().tools {
-            assert_eq!(tool.read_only, tool.method == Method::GET);
+            if tool.read_only {
+                assert_eq!(tool.method, Method::GET);
+            }
         }
+        assert!(catalog().get("get_service").expect("tool").read_only);
+        assert!(
+            !catalog()
+                .get("get_bucket_connection")
+                .expect("tool")
+                .read_only
+        );
     }
 
     #[test]
@@ -604,5 +722,36 @@ mod tests {
         assert!(!path_allowed("/webhooks/github"));
         assert!(!path_allowed("/api/services/x/logs/ws"));
         assert!(!path_allowed("/api/system/backup"));
+        assert!(!path_allowed("/api/github/app/callback"));
+        assert!(!path_allowed("/api/github/app/install/callback"));
+        assert!(!path_allowed("/api/services/abc/deploy/upload"));
+        assert!(!path_allowed("/api/containers/abc/files/upload"));
+    }
+
+    #[test]
+    fn read_only_paths_are_an_explicit_allowlist() {
+        assert!(read_only_path_allowed("/api/services"));
+        assert!(read_only_path_allowed(
+            "/api/services/550e8400-e29b-41d4-a716-446655440000"
+        ));
+        assert!(!read_only_path_allowed(
+            "/api/buckets/550e8400-e29b-41d4-a716-446655440000/connection"
+        ));
+        assert!(!read_only_path_allowed("/api/github/app/callback"));
+        assert!(!read_only_path_allowed("/api/tokens"));
+        assert!(!read_only_path_allowed("/api/unknown"));
+        assert!(!read_only_path_allowed("/api/services/id/env/reveal"));
+    }
+
+    #[test]
+    fn every_excluded_operation_path_is_blocked() {
+        for template in excluded_paths() {
+            let concrete = template.replace("{id}", "abc");
+            assert!(
+                !path_allowed(&concrete),
+                "excluded path {} remains allowed",
+                template
+            );
+        }
     }
 }

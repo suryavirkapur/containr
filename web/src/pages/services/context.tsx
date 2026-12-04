@@ -47,6 +47,7 @@ export const toServiceInput = (
 		replicas: current.replicas,
 		memory_limit_mb: current.memory_limit_mb ?? null,
 		cpu_limit: current.cpu_limit ?? null,
+		pids_limit: current.pids_limit ?? null,
 		depends_on: current.depends_on,
 		health_check: current.health_check
 			? {

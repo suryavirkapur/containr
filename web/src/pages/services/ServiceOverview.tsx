@@ -18,6 +18,7 @@ import {
 	StatusDot,
 } from "../../components/ui";
 import { formatBytes, formatDuration, formatPercent, shortId, timeAgo } from "../../lib/format";
+import { resourceLimitRows } from "../../lib/resource-limits";
 import { displayHost, publicPorts, typeLabel } from "../../lib/services";
 import { useService } from "./context";
 
@@ -169,9 +170,11 @@ const ServiceOverview = () => {
 												{
 													label: "Public port",
 													value: current().external_port
-														? `${current().public_ip ?? "server"}:${current().external_port}`
+														? `${current().public_ip ?? "server"}:${current().external_port} (${
+																current().external_port_public ? "public" : "loopback only"
+															})`
 														: "Not exposed",
-													mono: Boolean(current().external_port),
+													mono: false,
 												},
 												{ label: "Network", value: current().network_name, mono: true },
 											]}
@@ -267,6 +270,24 @@ const ServiceOverview = () => {
 										View metrics →
 									</A>
 								</div>
+							</Show>
+						</Card>
+
+						<Card
+							title="Resources"
+							actions={
+								<LinkButton href={`/services/${ctx.id()}/settings`} variant="ghost" size="sm">
+									Manage
+									<ArrowRight />
+								</LinkButton>
+							}
+						>
+							<DescriptionList class="-my-2.5" items={resourceLimitRows(current().resource_limits)} />
+							<Show when={current().resource_limits.legacy_no_default_limits}>
+								<p class="mt-3 text-[12px] text-fg-subtle">
+									This service existed before default resource limits. Values stay uncapped until
+									an explicit limit is saved.
+								</p>
 							</Show>
 						</Card>
 

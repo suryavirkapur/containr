@@ -1,5 +1,6 @@
 import { A, Navigate, useLocation, useNavigate } from "@solidjs/router";
 import Activity from "lucide-solid/icons/activity";
+import CircleArrowUp from "lucide-solid/icons/circle-arrow-up";
 import Bot from "lucide-solid/icons/bot";
 import Boxes from "lucide-solid/icons/boxes";
 import ChevronRight from "lucide-solid/icons/chevron-right";
@@ -38,6 +39,7 @@ import {
 	Switch,
 } from "solid-js";
 import { errorMessage } from "../../api/http";
+import { checkForUpdate, type UpdateCheck } from "../../api/platform";
 import { useAppStore } from "../../context/AppStore";
 import { useAuth } from "../../context/AuthContext";
 import { palettes, theme } from "../../context/ThemeContext";
@@ -105,6 +107,17 @@ const NavSection: Component<{ title?: string; links: NavLink[]; onNavigate?: () 
 const Sidebar: Component<{ onNavigate?: () => void }> = (props) => {
 	const auth = useAuth();
 	const navigate = useNavigate();
+	const [updateCheck, setUpdateCheck] = createSignal<UpdateCheck | null>(null);
+
+	createEffect(() => {
+		if (!auth.user()?.is_admin) {
+			setUpdateCheck(null);
+			return;
+		}
+		checkForUpdate()
+			.then((value) => setUpdateCheck(value))
+			.catch(() => setUpdateCheck(null));
+	});
 
 	const logout = () => {
 		auth.logout();
@@ -135,6 +148,17 @@ const Sidebar: Component<{ onNavigate?: () => void }> = (props) => {
 			<nav class="flex-1 space-y-5 overflow-y-auto px-3 py-1">
 				<NavSection links={workspaceNav} onNavigate={props.onNavigate} />
 				<NavSection title="Platform" links={platformNav} onNavigate={props.onNavigate} />
+				<Show when={updateCheck()?.update_available}>
+					<A
+						href="/server"
+						onClick={() => props.onNavigate?.()}
+						class="flex items-center gap-2 rounded-md border border-accent/30 bg-accent-soft px-2.5 py-2 text-[13px] font-medium text-accent-soft-fg transition-colors hover:border-accent/50"
+					>
+						<CircleArrowUp width={15} height={15} />
+						<span class="flex-1">Update available</span>
+						<span class="font-mono text-[11.5px]">{updateCheck()?.latest_version}</span>
+					</A>
+				</Show>
 			</nav>
 			<div class="border-t border-border p-3">
 				<DropdownMenu

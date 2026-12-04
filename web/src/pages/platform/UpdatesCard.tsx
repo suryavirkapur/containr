@@ -28,8 +28,20 @@ const waitForVersion = async (version: string) => {
 };
 
 export const UpdatesCard = () => {
-	const [check, { refetch }] = createResource(checkForUpdate);
+	const [check, { mutate }] = createResource(() => checkForUpdate());
 	const [installing, setInstalling] = createSignal(false);
+	const [checking, setChecking] = createSignal(false);
+
+	const forceCheck = async () => {
+		setChecking(true);
+		try {
+			mutate(await checkForUpdate(true));
+		} catch (error) {
+			toast.error("Update check failed", error);
+		} finally {
+			setChecking(false);
+		}
+	};
 
 	const install = async (version: string) => {
 		const ok = await confirm({
@@ -62,14 +74,14 @@ export const UpdatesCard = () => {
 	return (
 		<Card
 			title="Updates"
-			description="New containr versions are published as GitHub releases."
+			description="GitHub releases are checksum-verified, with ML-DSA signatures enforced once the release key is embedded."
 			actions={
 				<Button
 					variant="ghost"
 					size="sm"
-					loading={check.loading}
+					loading={check.loading || checking()}
 					disabled={installing()}
-					onClick={() => void refetch()}
+					onClick={() => void forceCheck()}
 				>
 					<RefreshCw />
 					Check for updates
@@ -91,6 +103,14 @@ export const UpdatesCard = () => {
 						<div class="flex items-center justify-between gap-3 text-[13px]">
 							<span class="text-fg-subtle">Installed</span>
 							<span class="font-mono">{value().current_version}</span>
+						</div>
+						<div class="flex items-center justify-between gap-3 text-[12.5px] text-fg-subtle">
+							<span>
+								{value().source === "feed" ? "Release feed" : "GitHub fallback"} ·{" "}
+								{value().channel}
+								{value().from_cache ? " · cached" : ""}
+							</span>
+							<span>Checked {timeAgo(value().checked_at)}</span>
 						</div>
 						<Show
 							when={value().update_available && value().latest_version}

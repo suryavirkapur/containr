@@ -49,6 +49,7 @@ type Draft = {
 	healthRetries: string;
 	memoryMb: string;
 	cpu: string;
+	pids: string;
 	registryEnabled: boolean;
 	registryServer: string;
 	registryUser: string;
@@ -81,6 +82,18 @@ const ManagedSettings = () => {
 	const navigate = useNavigate();
 	const [project, setProject] = createSignal(ctx.service()?.group_id ?? "");
 	const [moving, setMoving] = createSignal(false);
+	const [savingResources, setSavingResources] = createSignal(false);
+	const [memoryMb, setMemoryMb] = createSignal("");
+	const [cpu, setCpu] = createSignal("");
+	const [pids, setPids] = createSignal("");
+
+	createEffect(() => {
+		const limits = ctx.service()?.resource_limits;
+		if (!limits) return;
+		setMemoryMb(limits.memory_limit_mb ? String(limits.memory_limit_mb) : "");
+		setCpu(limits.cpu_limit ? String(limits.cpu_limit) : "");
+		setPids(limits.pids_limit ? String(limits.pids_limit) : "");
+	});
 
 	const projects = createMemo(() => {
 		const seen = new Map<string, string>();
@@ -103,6 +116,31 @@ const ManagedSettings = () => {
 			toast.error("Could not move the service", error);
 		} finally {
 			setMoving(false);
+		}
+	};
+
+	const saveResources = async () => {
+		const numberOrNull = (value: string) => {
+			const trimmed = value.trim();
+			if (!trimmed) return null;
+			const parsed = Number(trimmed);
+			return Number.isFinite(parsed) ? parsed : null;
+		};
+		setSavingResources(true);
+		try {
+			await ctx.save(
+				{
+					resources: {
+						memory_limit_mb: numberOrNull(memoryMb()),
+						cpu_limit: numberOrNull(cpu()),
+						pids_limit: numberOrNull(pids()),
+					},
+				},
+				"Resource limits saved",
+			);
+			await ctx.refetch();
+		} finally {
+			setSavingResources(false);
 		}
 	};
 
@@ -144,6 +182,34 @@ const ManagedSettings = () => {
 						onClick={() => void move()}
 					>
 						Move
+					</Button>
+				</div>
+			</Card>
+			<Card
+				title="Resources"
+				description={
+					ctx.service()?.resource_limits.legacy_no_default_limits
+						? "This legacy service is uncapped. Saving any explicit limit ends the legacy exemption; blank fields then use server defaults."
+						: "Empty fields use configured server defaults. Managed databases never receive a fallback process limit."
+				}
+			>
+				<div class="grid gap-4 sm:grid-cols-3">
+					<Field label="Memory (MB)" optional>
+						<Input type="number" min="16" value={memoryMb()} onInput={(event) => setMemoryMb(event.currentTarget.value)} />
+					</Field>
+					<Field label="CPU (cores)" optional>
+						<Input type="number" min="0.1" step="0.1" value={cpu()} onInput={(event) => setCpu(event.currentTarget.value)} />
+					</Field>
+					<Field label="Processes" optional>
+						<Input type="number" min="-1" value={pids()} onInput={(event) => setPids(event.currentTarget.value)} />
+					</Field>
+				</div>
+				<Show when={ctx.service()?.resource_limits.legacy_no_default_limits}>
+					<Notice class="mt-4">No limits (legacy): blank fields are uncapped until an explicit limit is saved.</Notice>
+				</Show>
+				<div class="mt-4 flex justify-end">
+					<Button variant="primary" loading={savingResources()} onClick={() => void saveResources()}>
+						Save resource limits
 					</Button>
 				</div>
 			</Card>
@@ -204,6 +270,7 @@ const AppSettings = () => {
 			healthRetries: String(service.health_check?.retries ?? 3),
 			memoryMb: service.memory_limit_mb ? String(service.memory_limit_mb) : "",
 			cpu: service.cpu_limit ? String(service.cpu_limit) : "",
+			pids: service.pids_limit ? String(service.pids_limit) : "",
 			registryEnabled: Boolean(service.registry_auth),
 			registryServer: service.registry_auth?.server ?? "",
 			registryUser: service.registry_auth?.username ?? "",
@@ -266,6 +333,7 @@ const AppSettings = () => {
 				: null,
 			memory_limit_mb: int(draft.memoryMb),
 			cpu_limit: draft.cpu.trim() ? Number.parseFloat(draft.cpu) : null,
+			pids_limit: int(draft.pids),
 			registry_auth: draft.registryEnabled
 				? {
 						server: draft.registryServer.trim() || null,
@@ -695,9 +763,15 @@ const AppSettings = () => {
 					<Card
 						id="resources"
 						title="Resources"
-						description="Limits per instance. Leave empty for no limit."
+						description={
+							ctx.service()?.resource_limits.legacy_no_default_limits
+								? "Limits per instance. This legacy service is uncapped. Saving any explicit limit ends the legacy exemption; blank fields then use server defaults."
+								: ctx.service()?.resource_limits.fallback_limits_enabled
+									? "Limits per instance. Empty fields use the configured server defaults."
+									: "Limits per instance. Leave empty for no limit."
+						}
 					>
-						<div class="grid gap-4 sm:grid-cols-2">
+						<div class="grid gap-4 sm:grid-cols-3">
 							<Field label="Memory (MB)" optional>
 								<Input
 									type="number"
@@ -717,7 +791,23 @@ const AppSettings = () => {
 									onInput={(event) => set("cpu", event.currentTarget.value)}
 								/>
 							</Field>
+							<Field label="Processes" optional>
+								<Input
+									type="number"
+									min="-1"
+									placeholder="512"
+									value={draft.pids}
+									onInput={(event) => set("pids", event.currentTarget.value)}
+								/>
+							</Field>
 						</div>
+						<Show when={ctx.service()?.resource_limits.legacy_no_default_limits}>
+							<Notice class="mt-4">
+								No limits (legacy): this service predates server-side fallback limits. Saving any
+								explicit memory, CPU, or process limit ends the exemption; blank fields then use
+								server defaults.
+							</Notice>
+						</Show>
 					</Card>
 
 					<Card id="danger" title="Danger zone" class="border-danger/40">

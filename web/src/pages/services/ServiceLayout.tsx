@@ -51,7 +51,7 @@ const TABS: TabDef[] = [
 	{ path: "/logs", label: "Logs" },
 	{ path: "/metrics", label: "Metrics" },
 	{ path: "/environment", label: "Environment", app: true },
-	{ path: "/networking", label: "Networking", app: true },
+	{ path: "/networking", label: "Networking" },
 	{ path: "/storage", label: "Storage" },
 	{ path: "/console", label: "Console" },
 	{ path: "/settings", label: "Settings" },
@@ -117,7 +117,7 @@ const ServiceLayout: ParentComponent = (props) => {
 		try {
 			const updated = await store.updateService(id(), body as UpdateServiceBody);
 			mutateService(updated);
-			await refetchSettings();
+			if (isApp()) await refetchSettings();
 			toast.success(message ?? "Changes saved", "Redeploy to apply changes to running containers.");
 			return true;
 		} catch (error) {

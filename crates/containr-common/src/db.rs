@@ -23,10 +23,11 @@ use crate::managed_services::{
     QueueCredentials, QueueType, ServiceStatus, StorageBucket,
 };
 use crate::models::{
-    ApiToken, ApiTokenScope, App, Certificate, CloudflareSettings,
-    ContainerRegistry, ContainerService, Deployment, DeploymentChannel,
-    DeploymentStatus, GithubAppConfig, HttpRequestLog, Project,
-    ServiceDeployment, User,
+    cloudflare_hostname_matches, ApiToken, ApiTokenScope, App, Certificate,
+    CloudflareDnsRecordOwnership, CloudflareDomainGrant, CloudflareSettings,
+    CloudflareTakeoverGrant, ContainerRegistry, ContainerService, Deployment,
+    DeploymentChannel, DeploymentStatus, GithubAppConfig, HttpRequestLog,
+    Project, ServiceDeployment, User,
 };
 use crate::service_inventory::{
     summarize_app_service_runtime, ServiceInventoryItem, ServiceResourceKind,
@@ -365,6 +366,10 @@ impl Database {
         self.store.get_managed_database(id)
     }
 
+    pub fn list_managed_databases(&self) -> Result<Vec<ManagedDatabase>> {
+        self.store.list_managed_databases()
+    }
+
     pub fn list_managed_databases_by_owner(
         &self,
         owner_id: Uuid,
@@ -382,6 +387,10 @@ impl Database {
 
     pub fn get_managed_queue(&self, id: Uuid) -> Result<Option<ManagedQueue>> {
         self.store.get_managed_queue(id)
+    }
+
+    pub fn list_managed_queues(&self) -> Result<Vec<ManagedQueue>> {
+        self.store.list_managed_queues()
     }
 
     pub fn list_managed_queues_by_owner(
@@ -411,6 +420,13 @@ impl Database {
         owner_id: Uuid,
     ) -> Result<Vec<StorageBucket>> {
         self.store.list_storage_buckets_by_owner(owner_id)
+    }
+
+    pub fn get_storage_bucket_by_name(
+        &self,
+        name: &str,
+    ) -> Result<Option<StorageBucket>> {
+        self.store.get_storage_bucket_by_name(name)
     }
 
     pub fn delete_storage_bucket(&self, id: Uuid) -> Result<bool> {
@@ -448,6 +464,111 @@ impl Database {
 
     pub fn delete_cloudflare_settings(&self) -> Result<()> {
         self.store.delete_cloudflare_settings()
+    }
+
+    pub fn save_cloudflare_domain_grant(
+        &self,
+        grant: &CloudflareDomainGrant,
+    ) -> Result<()> {
+        self.store.save_cloudflare_domain_grant(grant)
+    }
+
+    pub fn list_cloudflare_domain_grants(
+        &self,
+    ) -> Result<Vec<CloudflareDomainGrant>> {
+        self.store.list_cloudflare_domain_grants(None)
+    }
+
+    pub fn list_cloudflare_domain_grants_by_owner(
+        &self,
+        owner_id: Uuid,
+    ) -> Result<Vec<CloudflareDomainGrant>> {
+        self.store.list_cloudflare_domain_grants(Some(owner_id))
+    }
+
+    pub fn delete_cloudflare_domain_grant(&self, id: Uuid) -> Result<bool> {
+        self.store.delete_cloudflare_domain_grant(id)
+    }
+
+    /// true when the owner has an exact or parent-domain grant for hostname
+    pub fn cloudflare_domain_allowed(
+        &self,
+        owner_id: Uuid,
+        hostname: &str,
+    ) -> Result<bool> {
+        let hostname = hostname.trim().trim_end_matches('.').to_lowercase();
+        Ok(self
+            .list_cloudflare_domain_grants_by_owner(owner_id)?
+            .iter()
+            .any(|grant| cloudflare_hostname_matches(&hostname, &grant.domain)))
+    }
+
+    pub fn save_cloudflare_takeover_grant(
+        &self,
+        grant: &CloudflareTakeoverGrant,
+    ) -> Result<()> {
+        self.store.save_cloudflare_takeover_grant(grant)
+    }
+
+    pub fn list_cloudflare_takeover_grants(
+        &self,
+    ) -> Result<Vec<CloudflareTakeoverGrant>> {
+        self.store.list_cloudflare_takeover_grants(None)
+    }
+
+    pub fn delete_cloudflare_takeover_grant(&self, id: Uuid) -> Result<bool> {
+        self.store.delete_cloudflare_takeover_grant(id)
+    }
+
+    pub fn cloudflare_takeover_allowed(
+        &self,
+        owner_id: Uuid,
+        hostname: &str,
+    ) -> Result<bool> {
+        self.store.cloudflare_takeover_allowed(owner_id, hostname)
+    }
+
+    /// removes the exact-hostname takeover approval after it was used
+    pub fn consume_cloudflare_takeover_grant(
+        &self,
+        owner_id: Uuid,
+        hostname: &str,
+    ) -> Result<()> {
+        self.store
+            .consume_cloudflare_takeover_grant(owner_id, hostname)
+    }
+
+    pub fn save_cloudflare_dns_record_ownership(
+        &self,
+        ownership: &CloudflareDnsRecordOwnership,
+    ) -> Result<()> {
+        self.store.save_cloudflare_dns_record_ownership(ownership)
+    }
+
+    pub fn list_cloudflare_dns_record_ownerships(
+        &self,
+        hostname: &str,
+    ) -> Result<Vec<CloudflareDnsRecordOwnership>> {
+        self.store.list_cloudflare_dns_record_ownerships(hostname)
+    }
+
+    pub fn cloudflare_dns_record_owned(
+        &self,
+        hostname: &str,
+        zone_id: &str,
+        record_id: &str,
+    ) -> Result<bool> {
+        self.store
+            .cloudflare_dns_record_owned(hostname, zone_id, record_id)
+    }
+
+    pub fn delete_cloudflare_dns_record_ownership(
+        &self,
+        hostname: &str,
+        record_id: &str,
+    ) -> Result<()> {
+        self.store
+            .delete_cloudflare_dns_record_ownership(hostname, record_id)
     }
 
     pub fn list_service_inventory_by_owner(
@@ -500,14 +621,20 @@ impl Database {
                     internal_host: Some(svc.name.clone()),
                     port: if svc.port == 0 { None } else { Some(svc.port) },
                     external_port: None,
+                    external_port_public: false,
                     proxy_port: None,
                     proxy_external_port: None,
+                    proxy_external_port_public: false,
                     connection_string: None,
                     proxy_connection_string: None,
                     domains: svc.custom_domains(),
                     http_only_domains: svc.http_only_domains(),
                     cloudflare_domains: svc.cloudflare_domains(),
                     schedule: svc.schedule.clone(),
+                    memory_limit: svc.memory_limit,
+                    cpu_limit: svc.cpu_limit,
+                    pids_limit: svc.pids_limit,
+                    legacy_no_default_limits: svc.legacy_no_default_limits,
                     notes: svc.notes.clone(),
                     port_mappings: svc.port_mappings.clone(),
                     public_http: svc.is_public_http(),
@@ -544,14 +671,20 @@ impl Database {
                 internal_host: Some(db.normalized_internal_host()),
                 port: Some(db.port),
                 external_port: db.external_port,
+                external_port_public: db.external_port_public,
                 proxy_port: db.proxy_port(),
                 proxy_external_port: db.proxy_external_port,
+                proxy_external_port_public: db.proxy_external_port_public,
                 connection_string: Some(db.connection_string()),
                 proxy_connection_string: db.proxy_connection_string(),
                 domains: Vec::new(),
                 http_only_domains: Vec::new(),
                 cloudflare_domains: Vec::new(),
                 schedule: None,
+                memory_limit: db.memory_limit,
+                cpu_limit: db.cpu_limit,
+                pids_limit: db.pids_limit,
+                legacy_no_default_limits: db.legacy_no_default_limits,
                 notes: None,
                 port_mappings: Vec::new(),
                 public_http: false,
@@ -594,14 +727,20 @@ impl Database {
                 internal_host: Some(queue.normalized_internal_host()),
                 port: Some(queue.port),
                 external_port: queue.external_port,
+                external_port_public: queue.external_port_public,
                 proxy_port: None,
                 proxy_external_port: None,
+                proxy_external_port_public: false,
                 connection_string: Some(queue.connection_string()),
                 proxy_connection_string: None,
                 domains: Vec::new(),
                 http_only_domains: Vec::new(),
                 cloudflare_domains: Vec::new(),
                 schedule: None,
+                memory_limit: queue.memory_limit,
+                cpu_limit: queue.cpu_limit,
+                pids_limit: queue.pids_limit,
+                legacy_no_default_limits: queue.legacy_no_default_limits,
                 notes: None,
                 port_mappings: Vec::new(),
                 public_http: false,
@@ -686,6 +825,7 @@ impl SqliteDatabase {
             MIGRATOR.run(&store.pool).await.map_err(Error::from)?;
             Ok(())
         })?;
+        store.migrate_deploy_webhook_token_hashes()?;
 
         Ok(store)
     }
@@ -731,6 +871,38 @@ impl SqliteDatabase {
             })?;
             runtime.block_on(future)
         }
+    }
+
+    /// one-way storage migration: deploy webhook secrets are bearer tokens,
+    /// so only their sha-256 hashes are kept. plaintext rows left by older
+    /// versions are converted before the api starts serving requests.
+    fn migrate_deploy_webhook_token_hashes(&self) -> Result<()> {
+        self.run(async {
+            let rows = sqlx::query(
+                "SELECT id, deploy_webhook_token FROM apps WHERE deploy_webhook_token NOT LIKE 'sha256:%'",
+            )
+            .fetch_all(&self.pool)
+            .await
+            .map_err(Error::from)?;
+            for row in rows {
+                let id: String = row.try_get("id").map_err(Error::from)?;
+                let token: String = row
+                    .try_get("deploy_webhook_token")
+                    .map_err(Error::from)?;
+                if token.trim().is_empty() {
+                    continue;
+                }
+                sqlx::query(
+                    "UPDATE apps SET deploy_webhook_token = ? WHERE id = ?",
+                )
+                .bind(crate::models::hash_deploy_webhook_token(&token))
+                .bind(id)
+                .execute(&self.pool)
+                .await
+                .map_err(Error::from)?;
+            }
+            Ok(())
+        })
     }
 
     fn flush(&self) -> Result<()> {
@@ -1586,9 +1758,9 @@ impl SqliteDatabase {
     fn save_managed_database(&self, db: &ManagedDatabase) -> Result<()> {
         self.run(async {
             sqlx::query(
-                r#"INSERT INTO managed_databases (id, owner_id, group_id, name, db_type, version, container_id, volume_name, host_data_path, internal_host, port, external_port, pitr_enabled, pitr_last_base_backup_at, pitr_last_base_backup_label, proxy_enabled, proxy_external_port, credentials, memory_limit, cpu_limit, status, created_at, updated_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                   ON CONFLICT(id) DO UPDATE SET owner_id=excluded.owner_id, group_id=excluded.group_id, name=excluded.name, db_type=excluded.db_type, version=excluded.version, container_id=excluded.container_id, volume_name=excluded.volume_name, host_data_path=excluded.host_data_path, internal_host=excluded.internal_host, port=excluded.port, external_port=excluded.external_port, pitr_enabled=excluded.pitr_enabled, pitr_last_base_backup_at=excluded.pitr_last_base_backup_at, pitr_last_base_backup_label=excluded.pitr_last_base_backup_label, proxy_enabled=excluded.proxy_enabled, proxy_external_port=excluded.proxy_external_port, credentials=excluded.credentials, memory_limit=excluded.memory_limit, cpu_limit=excluded.cpu_limit, status=excluded.status, created_at=excluded.created_at, updated_at=excluded.updated_at"#
+                r#"INSERT INTO managed_databases (id, owner_id, group_id, name, db_type, version, container_id, volume_name, host_data_path, internal_host, port, external_port, external_port_public, pitr_enabled, pitr_last_base_backup_at, pitr_last_base_backup_label, proxy_enabled, proxy_external_port, proxy_external_port_public, credentials, memory_limit, cpu_limit, pids_limit, legacy_no_default_limits, status, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(id) DO UPDATE SET owner_id=excluded.owner_id, group_id=excluded.group_id, name=excluded.name, db_type=excluded.db_type, version=excluded.version, container_id=excluded.container_id, volume_name=excluded.volume_name, host_data_path=excluded.host_data_path, internal_host=excluded.internal_host, port=excluded.port, external_port=excluded.external_port, external_port_public=excluded.external_port_public, pitr_enabled=excluded.pitr_enabled, pitr_last_base_backup_at=excluded.pitr_last_base_backup_at, pitr_last_base_backup_label=excluded.pitr_last_base_backup_label, proxy_enabled=excluded.proxy_enabled, proxy_external_port=excluded.proxy_external_port, proxy_external_port_public=excluded.proxy_external_port_public, credentials=excluded.credentials, memory_limit=excluded.memory_limit, cpu_limit=excluded.cpu_limit, pids_limit=excluded.pids_limit, legacy_no_default_limits=excluded.legacy_no_default_limits, status=excluded.status, created_at=excluded.created_at, updated_at=excluded.updated_at"#
             )
             .bind(db.id.to_string())
             .bind(db.owner_id.to_string())
@@ -1602,14 +1774,18 @@ impl SqliteDatabase {
             .bind(&db.internal_host)
             .bind(db.port as i64)
             .bind(db.external_port.map(|p| p as i64))
+            .bind(if db.external_port_public { 1 } else { 0 })
             .bind(if db.pitr_enabled { 1 } else { 0 })
             .bind(db.pitr_last_base_backup_at.map(|t| t.to_rfc3339()))
             .bind(&db.pitr_last_base_backup_label)
             .bind(if db.proxy_enabled { 1 } else { 0 })
             .bind(db.proxy_external_port.map(|p| p as i64))
+            .bind(if db.proxy_external_port_public { 1 } else { 0 })
             .bind(serde_json::to_string(&db.credentials)?)
-            .bind(db.memory_limit.to_string())
-            .bind(db.cpu_limit.to_string())
+            .bind(db.memory_limit.map(|value| value.to_string()))
+            .bind(db.cpu_limit.map(|value| value.to_string()))
+            .bind(db.pids_limit.map(|value| value.to_string()))
+            .bind(if db.legacy_no_default_limits { 1 } else { 0 })
             .bind(serde_json::to_string(&db.status)?)
             .bind(db.created_at.to_rfc3339())
             .bind(db.updated_at.to_rfc3339())
@@ -1630,6 +1806,24 @@ impl SqliteDatabase {
                     .await
                     .map_err(Error::from)?;
             row_to_managed_database(row.as_ref())
+        })
+    }
+
+    fn list_managed_databases(&self) -> Result<Vec<ManagedDatabase>> {
+        self.run(async {
+            let rows = sqlx::query(
+                "SELECT * FROM managed_databases ORDER BY created_at DESC",
+            )
+            .fetch_all(&self.pool)
+            .await
+            .map_err(Error::from)?;
+            let mut dbs = Vec::new();
+            for row in rows {
+                if let Some(d) = row_to_managed_database(Some(&row))? {
+                    dbs.push(d);
+                }
+            }
+            Ok(dbs)
         })
     }
 
@@ -1666,9 +1860,9 @@ impl SqliteDatabase {
     fn save_managed_queue(&self, q: &ManagedQueue) -> Result<()> {
         self.run(async {
             sqlx::query(
-                r#"INSERT INTO managed_queues (id, owner_id, group_id, name, queue_type, version, container_id, volume_name, host_data_path, internal_host, port, external_port, credentials, memory_limit, cpu_limit, status, created_at, updated_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                   ON CONFLICT(id) DO UPDATE SET owner_id=excluded.owner_id, group_id=excluded.group_id, name=excluded.name, queue_type=excluded.queue_type, version=excluded.version, container_id=excluded.container_id, volume_name=excluded.volume_name, host_data_path=excluded.host_data_path, internal_host=excluded.internal_host, port=excluded.port, external_port=excluded.external_port, credentials=excluded.credentials, memory_limit=excluded.memory_limit, cpu_limit=excluded.cpu_limit, status=excluded.status, created_at=excluded.created_at, updated_at=excluded.updated_at"#
+                r#"INSERT INTO managed_queues (id, owner_id, group_id, name, queue_type, version, container_id, volume_name, host_data_path, internal_host, port, external_port, external_port_public, credentials, memory_limit, cpu_limit, pids_limit, legacy_no_default_limits, status, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(id) DO UPDATE SET owner_id=excluded.owner_id, group_id=excluded.group_id, name=excluded.name, queue_type=excluded.queue_type, version=excluded.version, container_id=excluded.container_id, volume_name=excluded.volume_name, host_data_path=excluded.host_data_path, internal_host=excluded.internal_host, port=excluded.port, external_port=excluded.external_port, external_port_public=excluded.external_port_public, credentials=excluded.credentials, memory_limit=excluded.memory_limit, cpu_limit=excluded.cpu_limit, pids_limit=excluded.pids_limit, legacy_no_default_limits=excluded.legacy_no_default_limits, status=excluded.status, created_at=excluded.created_at, updated_at=excluded.updated_at"#
             )
             .bind(q.id.to_string())
             .bind(q.owner_id.to_string())
@@ -1682,9 +1876,12 @@ impl SqliteDatabase {
             .bind(&q.internal_host)
             .bind(q.port as i64)
             .bind(q.external_port.map(|p| p as i64))
+            .bind(if q.external_port_public { 1 } else { 0 })
             .bind(serde_json::to_string(&q.credentials)?)
-            .bind(q.memory_limit.to_string())
-            .bind(q.cpu_limit.to_string())
+            .bind(q.memory_limit.map(|value| value.to_string()))
+            .bind(q.cpu_limit.map(|value| value.to_string()))
+            .bind(q.pids_limit.map(|value| value.to_string()))
+            .bind(if q.legacy_no_default_limits { 1 } else { 0 })
             .bind(serde_json::to_string(&q.status)?)
             .bind(q.created_at.to_rfc3339())
             .bind(q.updated_at.to_rfc3339())
@@ -1701,6 +1898,24 @@ impl SqliteDatabase {
                 .await
                 .map_err(Error::from)?;
             row_to_managed_queue(row.as_ref())
+        })
+    }
+
+    fn list_managed_queues(&self) -> Result<Vec<ManagedQueue>> {
+        self.run(async {
+            let rows = sqlx::query(
+                "SELECT * FROM managed_queues ORDER BY created_at DESC",
+            )
+            .fetch_all(&self.pool)
+            .await
+            .map_err(Error::from)?;
+            let mut qs = Vec::new();
+            for row in rows {
+                if let Some(q) = row_to_managed_queue(Some(&row))? {
+                    qs.push(q);
+                }
+            }
+            Ok(qs)
         })
     }
 
@@ -1780,6 +1995,21 @@ impl SqliteDatabase {
                 }
             }
             Ok(bs)
+        })
+    }
+
+    fn get_storage_bucket_by_name(
+        &self,
+        name: &str,
+    ) -> Result<Option<StorageBucket>> {
+        self.run(async {
+            let row =
+                sqlx::query("SELECT * FROM storage_buckets WHERE name = ?")
+                    .bind(name)
+                    .fetch_optional(&self.pool)
+                    .await
+                    .map_err(Error::from)?;
+            row_to_storage_bucket(row.as_ref())
         })
     }
 
@@ -1902,6 +2132,268 @@ impl SqliteDatabase {
             Ok(())
         })
     }
+
+    fn save_cloudflare_domain_grant(
+        &self,
+        grant: &CloudflareDomainGrant,
+    ) -> Result<()> {
+        self.run(async {
+            sqlx::query(
+                r#"INSERT INTO cloudflare_domain_grants (id, owner_id, domain, created_by, created_at)
+                   VALUES (?, ?, ?, ?, ?)
+                   ON CONFLICT(id) DO UPDATE SET owner_id=excluded.owner_id, domain=excluded.domain, created_by=excluded.created_by"#,
+            )
+            .bind(grant.id.to_string())
+            .bind(grant.owner_id.to_string())
+            .bind(&grant.domain)
+            .bind(grant.created_by.map(|id| id.to_string()))
+            .bind(grant.created_at.to_rfc3339())
+            .execute(&self.pool)
+            .await
+            .map_err(Error::from)?;
+            Ok(())
+        })
+    }
+
+    fn list_cloudflare_domain_grants(
+        &self,
+        owner_id: Option<Uuid>,
+    ) -> Result<Vec<CloudflareDomainGrant>> {
+        self.run(async {
+            let rows = if let Some(owner_id) = owner_id {
+                sqlx::query(
+                    "SELECT * FROM cloudflare_domain_grants WHERE owner_id = ? ORDER BY domain ASC",
+                )
+                .bind(owner_id.to_string())
+                .fetch_all(&self.pool)
+                .await
+                .map_err(Error::from)?
+            } else {
+                sqlx::query(
+                    "SELECT * FROM cloudflare_domain_grants ORDER BY owner_id ASC, domain ASC",
+                )
+                .fetch_all(&self.pool)
+                .await
+                .map_err(Error::from)?
+            };
+            let mut grants = Vec::new();
+            for row in rows {
+                if let Some(grant) = row_to_cloudflare_domain_grant(Some(&row))?
+                {
+                    grants.push(grant);
+                }
+            }
+            Ok(grants)
+        })
+    }
+
+    fn delete_cloudflare_domain_grant(&self, id: Uuid) -> Result<bool> {
+        self.run(async {
+            let result = sqlx::query(
+                "DELETE FROM cloudflare_domain_grants WHERE id = ?",
+            )
+            .bind(id.to_string())
+            .execute(&self.pool)
+            .await
+            .map_err(Error::from)?;
+            Ok(result.rows_affected() > 0)
+        })
+    }
+
+    fn save_cloudflare_takeover_grant(
+        &self,
+        grant: &CloudflareTakeoverGrant,
+    ) -> Result<()> {
+        self.run(async {
+            sqlx::query(
+                r#"INSERT INTO cloudflare_takeover_grants (id, hostname, owner_id, created_by, created_at)
+                   VALUES (?, ?, ?, ?, ?)
+                   ON CONFLICT(id) DO UPDATE SET hostname=excluded.hostname, owner_id=excluded.owner_id, created_by=excluded.created_by"#,
+            )
+            .bind(grant.id.to_string())
+            .bind(&grant.hostname)
+            .bind(grant.owner_id.to_string())
+            .bind(grant.created_by.map(|id| id.to_string()))
+            .bind(grant.created_at.to_rfc3339())
+            .execute(&self.pool)
+            .await
+            .map_err(Error::from)?;
+            Ok(())
+        })
+    }
+
+    fn list_cloudflare_takeover_grants(
+        &self,
+        owner_id: Option<Uuid>,
+    ) -> Result<Vec<CloudflareTakeoverGrant>> {
+        self.run(async {
+            let rows = if let Some(owner_id) = owner_id {
+                sqlx::query(
+                    "SELECT * FROM cloudflare_takeover_grants WHERE owner_id = ? ORDER BY hostname ASC",
+                )
+                .bind(owner_id.to_string())
+                .fetch_all(&self.pool)
+                .await
+                .map_err(Error::from)?
+            } else {
+                sqlx::query(
+                    "SELECT * FROM cloudflare_takeover_grants ORDER BY owner_id ASC, hostname ASC",
+                )
+                .fetch_all(&self.pool)
+                .await
+                .map_err(Error::from)?
+            };
+            let mut grants = Vec::new();
+            for row in rows {
+                if let Some(grant) =
+                    row_to_cloudflare_takeover_grant(Some(&row))?
+                {
+                    grants.push(grant);
+                }
+            }
+            Ok(grants)
+        })
+    }
+
+    fn delete_cloudflare_takeover_grant(&self, id: Uuid) -> Result<bool> {
+        self.run(async {
+            let result = sqlx::query(
+                "DELETE FROM cloudflare_takeover_grants WHERE id = ?",
+            )
+            .bind(id.to_string())
+            .execute(&self.pool)
+            .await
+            .map_err(Error::from)?;
+            Ok(result.rows_affected() > 0)
+        })
+    }
+
+    fn cloudflare_takeover_allowed(
+        &self,
+        owner_id: Uuid,
+        hostname: &str,
+    ) -> Result<bool> {
+        self.run(async {
+            let hostname = hostname.trim().trim_end_matches('.').to_lowercase();
+            let row = sqlx::query(
+                "SELECT id FROM cloudflare_takeover_grants WHERE owner_id = ? AND hostname = ?",
+            )
+            .bind(owner_id.to_string())
+            .bind(hostname)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(Error::from)?;
+            Ok(row.is_some())
+        })
+    }
+
+    fn consume_cloudflare_takeover_grant(
+        &self,
+        owner_id: Uuid,
+        hostname: &str,
+    ) -> Result<()> {
+        self.run(async {
+            let hostname = hostname.trim().trim_end_matches('.').to_lowercase();
+            sqlx::query(
+                "DELETE FROM cloudflare_takeover_grants WHERE owner_id = ? AND hostname = ?",
+            )
+            .bind(owner_id.to_string())
+            .bind(hostname)
+            .execute(&self.pool)
+            .await
+            .map_err(Error::from)?;
+            Ok(())
+        })
+    }
+
+    fn save_cloudflare_dns_record_ownership(
+        &self,
+        ownership: &CloudflareDnsRecordOwnership,
+    ) -> Result<()> {
+        self.run(async {
+            sqlx::query(
+                r#"INSERT INTO cloudflare_dns_records (hostname, zone_id, record_id, service_id, owner_id, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(hostname, record_id) DO UPDATE SET zone_id=excluded.zone_id, service_id=excluded.service_id, owner_id=excluded.owner_id, updated_at=excluded.updated_at"#,
+            )
+            .bind(&ownership.hostname)
+            .bind(&ownership.zone_id)
+            .bind(&ownership.record_id)
+            .bind(ownership.service_id.to_string())
+            .bind(ownership.owner_id.to_string())
+            .bind(ownership.created_at.to_rfc3339())
+            .bind(ownership.updated_at.to_rfc3339())
+            .execute(&self.pool)
+            .await
+            .map_err(Error::from)?;
+            Ok(())
+        })
+    }
+
+    fn list_cloudflare_dns_record_ownerships(
+        &self,
+        hostname: &str,
+    ) -> Result<Vec<CloudflareDnsRecordOwnership>> {
+        self.run(async {
+            let hostname = hostname.trim().trim_end_matches('.').to_lowercase();
+            let rows = sqlx::query(
+                "SELECT * FROM cloudflare_dns_records WHERE hostname = ? ORDER BY created_at ASC",
+            )
+            .bind(hostname)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(Error::from)?;
+            let mut records = Vec::new();
+            for row in rows {
+                if let Some(record) =
+                    row_to_cloudflare_dns_record_ownership(Some(&row))?
+                {
+                    records.push(record);
+                }
+            }
+            Ok(records)
+        })
+    }
+
+    fn cloudflare_dns_record_owned(
+        &self,
+        hostname: &str,
+        zone_id: &str,
+        record_id: &str,
+    ) -> Result<bool> {
+        self.run(async {
+            let hostname = hostname.trim().trim_end_matches('.').to_lowercase();
+            let row = sqlx::query(
+                "SELECT hostname FROM cloudflare_dns_records WHERE hostname = ? AND zone_id = ? AND record_id = ?",
+            )
+            .bind(hostname)
+            .bind(zone_id)
+            .bind(record_id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(Error::from)?;
+            Ok(row.is_some())
+        })
+    }
+
+    fn delete_cloudflare_dns_record_ownership(
+        &self,
+        hostname: &str,
+        record_id: &str,
+    ) -> Result<()> {
+        self.run(async {
+            let hostname = hostname.trim().trim_end_matches('.').to_lowercase();
+            sqlx::query(
+                "DELETE FROM cloudflare_dns_records WHERE hostname = ? AND record_id = ?",
+            )
+            .bind(hostname)
+            .bind(record_id)
+            .execute(&self.pool)
+            .await
+            .map_err(Error::from)?;
+            Ok(())
+        })
+    }
 }
 
 fn row_to_cloudflare_settings(
@@ -1924,6 +2416,77 @@ fn row_to_cloudflare_settings(
         updated_at: DateTime::parse_from_rfc3339(&updated_at)
             .map_err(|e| Error::Internal(e.to_string()))?
             .with_timezone(&Utc),
+    }))
+}
+
+fn parse_uuid_column(row: &SqliteRow, column: &str) -> Result<Uuid> {
+    Uuid::parse_str(&row.try_get::<String, _>(column).map_err(Error::from)?)
+        .map_err(|e| Error::Internal(e.to_string()))
+}
+
+fn parse_time_column(row: &SqliteRow, column: &str) -> Result<DateTime<Utc>> {
+    let value: String = row.try_get(column).map_err(Error::from)?;
+    DateTime::parse_from_rfc3339(&value)
+        .map(|time| time.with_timezone(&Utc))
+        .map_err(|e| Error::Internal(e.to_string()))
+}
+
+fn row_to_cloudflare_domain_grant(
+    row: Option<&SqliteRow>,
+) -> Result<Option<CloudflareDomainGrant>> {
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let created_by: Option<String> =
+        row.try_get("created_by").map_err(Error::from)?;
+    Ok(Some(CloudflareDomainGrant {
+        id: parse_uuid_column(row, "id")?,
+        owner_id: parse_uuid_column(row, "owner_id")?,
+        domain: row.try_get("domain").map_err(Error::from)?,
+        created_by: created_by
+            .as_deref()
+            .map(Uuid::parse_str)
+            .transpose()
+            .map_err(|e| Error::Internal(e.to_string()))?,
+        created_at: parse_time_column(row, "created_at")?,
+    }))
+}
+
+fn row_to_cloudflare_takeover_grant(
+    row: Option<&SqliteRow>,
+) -> Result<Option<CloudflareTakeoverGrant>> {
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let created_by: Option<String> =
+        row.try_get("created_by").map_err(Error::from)?;
+    Ok(Some(CloudflareTakeoverGrant {
+        id: parse_uuid_column(row, "id")?,
+        hostname: row.try_get("hostname").map_err(Error::from)?,
+        owner_id: parse_uuid_column(row, "owner_id")?,
+        created_by: created_by
+            .as_deref()
+            .map(Uuid::parse_str)
+            .transpose()
+            .map_err(|e| Error::Internal(e.to_string()))?,
+        created_at: parse_time_column(row, "created_at")?,
+    }))
+}
+
+fn row_to_cloudflare_dns_record_ownership(
+    row: Option<&SqliteRow>,
+) -> Result<Option<CloudflareDnsRecordOwnership>> {
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    Ok(Some(CloudflareDnsRecordOwnership {
+        hostname: row.try_get("hostname").map_err(Error::from)?,
+        zone_id: row.try_get("zone_id").map_err(Error::from)?,
+        record_id: row.try_get("record_id").map_err(Error::from)?,
+        service_id: parse_uuid_column(row, "service_id")?,
+        owner_id: parse_uuid_column(row, "owner_id")?,
+        created_at: parse_time_column(row, "created_at")?,
+        updated_at: parse_time_column(row, "updated_at")?,
     }))
 }
 
@@ -2096,6 +2659,8 @@ fn row_to_service(row: Option<&SqliteRow>) -> Result<Option<ContainerService>> {
         row.try_get("memory_limit").map_err(Error::from)?;
     let cpu_limit: Option<String> =
         row.try_get("cpu_limit").map_err(Error::from)?;
+    let pids_limit: Option<String> =
+        row.try_get("pids_limit").map_err(Error::from)?;
     let depends_on: String = row.try_get("depends_on").map_err(Error::from)?;
     let health_check: Option<String> =
         row.try_get("health_check").map_err(Error::from)?;
@@ -2148,6 +2713,11 @@ fn row_to_service(row: Option<&SqliteRow>) -> Result<Option<ContainerService>> {
             as u32,
         memory_limit: memory_limit.and_then(|s| s.parse::<u64>().ok()),
         cpu_limit: cpu_limit.and_then(|s| s.parse::<f64>().ok()),
+        pids_limit: pids_limit.and_then(|s| s.parse::<i64>().ok()),
+        legacy_no_default_limits: row
+            .try_get::<i32, _>("legacy_no_default_limits")
+            .map_err(Error::from)?
+            != 0,
         depends_on: serde_json::from_str(&depends_on).unwrap_or_default(),
         health_check: health_check.and_then(|h| serde_json::from_str(&h).ok()),
         restart_policy: serde_json::from_str(&restart_policy)
@@ -2364,9 +2934,12 @@ fn row_to_managed_database(
         row.try_get("proxy_external_port").map_err(Error::from)?;
     let credentials: String =
         row.try_get("credentials").map_err(Error::from)?;
-    let memory_limit: String =
+    let memory_limit: Option<String> =
         row.try_get("memory_limit").map_err(Error::from)?;
-    let cpu_limit: String = row.try_get("cpu_limit").map_err(Error::from)?;
+    let cpu_limit: Option<String> =
+        row.try_get("cpu_limit").map_err(Error::from)?;
+    let pids_limit: Option<String> =
+        row.try_get("pids_limit").map_err(Error::from)?;
     let db_type: String = row.try_get("db_type").map_err(Error::from)?;
     let status: String = row.try_get("status").map_err(Error::from)?;
     Ok(Some(ManagedDatabase {
@@ -2389,6 +2962,10 @@ fn row_to_managed_database(
         internal_host: row.try_get("internal_host").map_err(Error::from)?,
         port: row.try_get::<i64, _>("port").map_err(Error::from)? as u16,
         external_port: external_port.map(|p| p as u16),
+        external_port_public: row
+            .try_get::<i32, _>("external_port_public")
+            .map_err(Error::from)?
+            != 0,
         pitr_enabled: row
             .try_get::<i32, _>("pitr_enabled")
             .map_err(Error::from)?
@@ -2404,6 +2981,10 @@ fn row_to_managed_database(
             .map_err(Error::from)?
             != 0,
         proxy_external_port: proxy_external_port.map(|p| p as u16),
+        proxy_external_port_public: row
+            .try_get::<i32, _>("proxy_external_port_public")
+            .map_err(Error::from)?
+            != 0,
         credentials: serde_json::from_str(&credentials).unwrap_or_else(|_| {
             DatabaseCredentials {
                 username: "".to_string(),
@@ -2411,8 +2992,13 @@ fn row_to_managed_database(
                 database_name: "".to_string(),
             }
         }),
-        memory_limit: memory_limit.parse().unwrap_or_default(),
-        cpu_limit: cpu_limit.parse().unwrap_or_default(),
+        memory_limit: memory_limit.and_then(|s| s.parse::<u64>().ok()),
+        cpu_limit: cpu_limit.and_then(|s| s.parse::<f64>().ok()),
+        pids_limit: pids_limit.and_then(|s| s.parse::<i64>().ok()),
+        legacy_no_default_limits: row
+            .try_get::<i32, _>("legacy_no_default_limits")
+            .map_err(Error::from)?
+            != 0,
         status: serde_json::from_str(&status).unwrap_or(ServiceStatus::Pending),
         created_at: DateTime::parse_from_rfc3339(&created_at)
             .map_err(|e| Error::Internal(e.to_string()))?
@@ -2440,9 +3026,12 @@ fn row_to_managed_queue(
         row.try_get("external_port").map_err(Error::from)?;
     let credentials: String =
         row.try_get("credentials").map_err(Error::from)?;
-    let memory_limit: String =
+    let memory_limit: Option<String> =
         row.try_get("memory_limit").map_err(Error::from)?;
-    let cpu_limit: String = row.try_get("cpu_limit").map_err(Error::from)?;
+    let cpu_limit: Option<String> =
+        row.try_get("cpu_limit").map_err(Error::from)?;
+    let pids_limit: Option<String> =
+        row.try_get("pids_limit").map_err(Error::from)?;
     let queue_type: String = row.try_get("queue_type").map_err(Error::from)?;
     let status: String = row.try_get("status").map_err(Error::from)?;
     Ok(Some(ManagedQueue {
@@ -2465,14 +3054,23 @@ fn row_to_managed_queue(
         internal_host: row.try_get("internal_host").map_err(Error::from)?,
         port: row.try_get::<i64, _>("port").map_err(Error::from)? as u16,
         external_port: external_port.map(|p| p as u16),
+        external_port_public: row
+            .try_get::<i32, _>("external_port_public")
+            .map_err(Error::from)?
+            != 0,
         credentials: serde_json::from_str(&credentials).unwrap_or_else(|_| {
             QueueCredentials {
                 username: "".to_string(),
                 password: "".to_string(),
             }
         }),
-        memory_limit: memory_limit.parse().unwrap_or_default(),
-        cpu_limit: cpu_limit.parse().unwrap_or_default(),
+        memory_limit: memory_limit.and_then(|s| s.parse::<u64>().ok()),
+        cpu_limit: cpu_limit.and_then(|s| s.parse::<f64>().ok()),
+        pids_limit: pids_limit.and_then(|s| s.parse::<i64>().ok()),
+        legacy_no_default_limits: row
+            .try_get::<i32, _>("legacy_no_default_limits")
+            .map_err(Error::from)?
+            != 0,
         status: serde_json::from_str(&status).unwrap_or(ServiceStatus::Pending),
         created_at: DateTime::parse_from_rfc3339(&created_at)
             .map_err(|e| Error::Internal(e.to_string()))?
@@ -2579,9 +3177,9 @@ async fn insert_service(
     };
 
     sqlx::query(
-        r#"INSERT INTO services (id, app_id, name, image, service_type, port, expose_http, additional_ports, replicas, memory_limit, cpu_limit, depends_on, health_check, restart_policy, registry_auth, env_vars, domains, http_only_domains, cloudflare_domains, build_context, dockerfile_path, build_target, build_args, command, entrypoint, working_dir, schedule, mounts, notes, basic_auth, login_gate, port_mappings, files, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-           ON CONFLICT(id) DO UPDATE SET app_id=excluded.app_id, name=excluded.name, image=excluded.image, service_type=excluded.service_type, port=excluded.port, expose_http=excluded.expose_http, additional_ports=excluded.additional_ports, replicas=excluded.replicas, memory_limit=excluded.memory_limit, cpu_limit=excluded.cpu_limit, depends_on=excluded.depends_on, health_check=excluded.health_check, restart_policy=excluded.restart_policy, registry_auth=excluded.registry_auth, env_vars=excluded.env_vars, domains=excluded.domains, http_only_domains=excluded.http_only_domains, cloudflare_domains=excluded.cloudflare_domains, build_context=excluded.build_context, dockerfile_path=excluded.dockerfile_path, build_target=excluded.build_target, build_args=excluded.build_args, command=excluded.command, entrypoint=excluded.entrypoint, working_dir=excluded.working_dir, schedule=excluded.schedule, mounts=excluded.mounts, notes=excluded.notes, basic_auth=excluded.basic_auth, login_gate=excluded.login_gate, port_mappings=excluded.port_mappings, files=excluded.files, created_at=excluded.created_at, updated_at=excluded.updated_at"#
+        r#"INSERT INTO services (id, app_id, name, image, service_type, port, expose_http, additional_ports, replicas, memory_limit, cpu_limit, pids_limit, legacy_no_default_limits, depends_on, health_check, restart_policy, registry_auth, env_vars, domains, http_only_domains, cloudflare_domains, build_context, dockerfile_path, build_target, build_args, command, entrypoint, working_dir, schedule, mounts, notes, basic_auth, login_gate, port_mappings, files, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET app_id=excluded.app_id, name=excluded.name, image=excluded.image, service_type=excluded.service_type, port=excluded.port, expose_http=excluded.expose_http, additional_ports=excluded.additional_ports, replicas=excluded.replicas, memory_limit=excluded.memory_limit, cpu_limit=excluded.cpu_limit, pids_limit=excluded.pids_limit, legacy_no_default_limits=excluded.legacy_no_default_limits, depends_on=excluded.depends_on, health_check=excluded.health_check, restart_policy=excluded.restart_policy, registry_auth=excluded.registry_auth, env_vars=excluded.env_vars, domains=excluded.domains, http_only_domains=excluded.http_only_domains, cloudflare_domains=excluded.cloudflare_domains, build_context=excluded.build_context, dockerfile_path=excluded.dockerfile_path, build_target=excluded.build_target, build_args=excluded.build_args, command=excluded.command, entrypoint=excluded.entrypoint, working_dir=excluded.working_dir, schedule=excluded.schedule, mounts=excluded.mounts, notes=excluded.notes, basic_auth=excluded.basic_auth, login_gate=excluded.login_gate, port_mappings=excluded.port_mappings, files=excluded.files, created_at=excluded.created_at, updated_at=excluded.updated_at"#
     )
     .bind(svc.id.to_string())
     .bind(svc.app_id.to_string())
@@ -2594,6 +3192,8 @@ async fn insert_service(
     .bind(svc.replicas as i64)
     .bind(svc.memory_limit.map(|m| m.to_string()))
     .bind(svc.cpu_limit.map(|c| c.to_string()))
+    .bind(svc.pids_limit.map(|p| p.to_string()))
+    .bind(if svc.legacy_no_default_limits { 1 } else { 0 })
     .bind(serde_json::to_string(&svc.depends_on)?)
     .bind(health_check)
     .bind(serde_json::to_string(&svc.restart_policy)?)
@@ -2715,6 +3315,77 @@ mod tests {
     }
 
     #[test]
+    fn legacy_resource_limit_migration_marks_existing_services() {
+        let (db, dir) = open_temp_db();
+        let app = seed_app(&db);
+        let owner_id = app.owner_id;
+        let database = ManagedDatabase::new(
+            owner_id,
+            "postgres".to_string(),
+            DatabaseType::Postgresql,
+        );
+        let queue = ManagedQueue::new(
+            owner_id,
+            "queue".to_string(),
+            QueueType::Rabbitmq,
+        );
+        db.save_managed_database(&database).expect("save database");
+        db.save_managed_queue(&queue).expect("save queue");
+
+        // Rows inserted after migration 010 normally default to post-upgrade
+        // behavior. Re-run only the migration's row updates here to simulate
+        // rows that existed when the upgrade was applied.
+        db.store
+            .run(async {
+                for statement in [
+                    "update services set legacy_no_default_limits = 1",
+                    "update managed_databases set legacy_no_default_limits = 1",
+                    "update managed_queues set legacy_no_default_limits = 1",
+                ] {
+                    sqlx::query(statement)
+                        .execute(&db.store.pool)
+                        .await
+                        .map_err(Error::from)?;
+                }
+                Ok(())
+            })
+            .expect("apply legacy updates");
+
+        let service = db
+            .get_service(app.services[0].id)
+            .expect("get service")
+            .expect("service");
+        let database = db
+            .get_managed_database(database.id)
+            .expect("get database")
+            .expect("database");
+        let queue = db
+            .get_managed_queue(queue.id)
+            .expect("get queue")
+            .expect("queue");
+        assert!(service.legacy_no_default_limits);
+        assert!(database.legacy_no_default_limits);
+        assert!(queue.legacy_no_default_limits);
+        assert!(service.memory_limit.is_none());
+        assert!(service.cpu_limit.is_none());
+        assert!(service.pids_limit.is_none());
+
+        let resolved = crate::resource_limits::resolve_resource_limits(
+            service.memory_limit,
+            service.cpu_limit,
+            service.pids_limit,
+            service.legacy_no_default_limits,
+            &crate::config::RuntimeConfig::default(),
+            true,
+        );
+        assert_eq!(resolved.memory_limit_bytes, None);
+        assert_eq!(resolved.cpu_limit, None);
+        assert_eq!(resolved.pids_limit, None);
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn save_certificate_replaces_existing_domain() {
         let (db, dir) = open_temp_db();
         let first = Certificate::new(
@@ -2776,6 +3447,7 @@ mod tests {
             host_port: 5353,
             container_port: 53,
             protocol: PortProtocol::Udp,
+            public: true,
         }];
         service.mounts = vec![crate::models::ServiceMount {
             name: "sock".to_string(),
@@ -2804,8 +3476,100 @@ mod tests {
             .expect("inventory item");
         assert_eq!(inventory.notes.as_deref(), Some("hello"));
         assert_eq!(inventory.port_mappings.len(), 1);
+        assert!(inventory.port_mappings[0].public);
 
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn public_port_migration_marks_existing_publications() {
+        let (db, dir) = open_temp_db();
+        let mut app = seed_app(&db);
+        app.services[0].port_mappings.clear();
+        db.save_app(&app).expect("save app");
+        let owner = app.owner_id;
+        let mut database = crate::managed_services::ManagedDatabase::new(
+            owner,
+            "db".to_string(),
+            crate::managed_services::DatabaseType::Postgresql,
+        );
+        database.external_port = Some(15432);
+        database.proxy_external_port = Some(16432);
+        db.save_managed_database(&database).expect("save database");
+        let mut queue = crate::managed_services::ManagedQueue::new(
+            owner,
+            "queue".to_string(),
+            crate::managed_services::QueueType::Rabbitmq,
+        );
+        queue.external_port = Some(15672);
+        db.save_managed_queue(&queue).expect("save queue");
+
+        // rows written before the flag existed have no `public` property in
+        // the json mapping and zero in the new managed columns
+        let legacy_mapping =
+            r#"[{"host_port":18080,"container_port":80,"protocol":"tcp"}]"#
+                .to_string();
+        db.store
+            .run(async {
+                sqlx::query(
+                    "UPDATE services SET port_mappings = ? WHERE id = ?",
+                )
+                .bind(&legacy_mapping)
+                .bind(app.services[0].id.to_string())
+                .execute(&db.store.pool)
+                .await
+                .map_err(Error::from)?;
+                let migration =
+                    include_str!("../migrations/009_public_port_flags.sql");
+                let without_comments = migration
+                    .lines()
+                    .filter(|line| !line.trim_start().starts_with("--"))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let statements = without_comments
+                    .split(';')
+                    .map(str::trim)
+                    .filter(|statement| statement.starts_with("update "))
+                    .map(ToOwned::to_owned)
+                    .collect::<Vec<_>>();
+                for statement in statements {
+                    sqlx::query(sqlx::AssertSqlSafe(statement))
+                        .execute(&db.store.pool)
+                        .await
+                        .map_err(Error::from)?;
+                }
+                Ok(())
+            })
+            .expect("run port migration updates");
+
+        let service = db
+            .get_service(app.services[0].id)
+            .expect("get service")
+            .expect("service");
+        assert_eq!(service.port_mappings.len(), 1);
+        assert!(service.port_mappings[0].public);
+        let database = db
+            .get_managed_database(database.id)
+            .expect("get database")
+            .expect("database");
+        assert!(database.external_port_public);
+        assert!(database.proxy_external_port_public);
+        let queue = db
+            .get_managed_queue(queue.id)
+            .expect("get queue")
+            .expect("queue");
+        assert!(queue.external_port_public);
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn missing_mapping_public_marker_is_legacy_public() {
+        let mapping: crate::models::PortMapping = serde_json::from_str(
+            r#"{"host_port":18080,"container_port":80,"protocol":"tcp"}"#,
+        )
+        .expect("legacy mapping");
+        assert!(mapping.public);
     }
 
     #[test]
@@ -2898,6 +3662,117 @@ mod tests {
         assert_eq!(
             loaded.services[0].cloudflare_domains,
             vec!["app.example.com".to_string()]
+        );
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn cloudflare_security_tables_enforce_suffixes_takeover_and_ownership() {
+        let (db, dir) = open_temp_db();
+        let app = seed_app(&db);
+        let owner = app.owner_id;
+        let grant = crate::models::CloudflareDomainGrant::new(
+            owner,
+            "example.com".to_string(),
+            None,
+        );
+        db.save_cloudflare_domain_grant(&grant).expect("save grant");
+
+        assert!(db
+            .cloudflare_domain_allowed(owner, "example.com")
+            .expect("apex"));
+        assert!(db
+            .cloudflare_domain_allowed(owner, "app.example.com")
+            .expect("subdomain"));
+        assert!(!db
+            .cloudflare_domain_allowed(owner, "badexample.com")
+            .expect("suffix confusion"));
+        assert!(!db
+            .cloudflare_domain_allowed(Uuid::new_v4(), "app.example.com")
+            .expect("other owner"));
+
+        let takeover = crate::models::CloudflareTakeoverGrant::new(
+            owner,
+            "app.example.com".to_string(),
+            None,
+        );
+        db.save_cloudflare_takeover_grant(&takeover)
+            .expect("save takeover");
+        assert!(db
+            .cloudflare_takeover_allowed(owner, "app.example.com")
+            .expect("takeover"));
+        assert!(!db
+            .cloudflare_takeover_allowed(owner, "other.example.com")
+            .expect("exact only"));
+        db.consume_cloudflare_takeover_grant(owner, "app.example.com")
+            .expect("consume");
+        assert!(!db
+            .cloudflare_takeover_allowed(owner, "app.example.com")
+            .expect("consumed"));
+
+        let ownership = crate::models::CloudflareDnsRecordOwnership::new(
+            "app.example.com".to_string(),
+            "zone-1".to_string(),
+            "record-1".to_string(),
+            app.services[0].id,
+            owner,
+        );
+        db.save_cloudflare_dns_record_ownership(&ownership)
+            .expect("save ownership");
+        assert!(db
+            .cloudflare_dns_record_owned(
+                "app.example.com",
+                "zone-1",
+                "record-1"
+            )
+            .expect("owned"));
+        assert!(!db
+            .cloudflare_dns_record_owned(
+                "app.example.com",
+                "zone-1",
+                "record-2"
+            )
+            .expect("wrong id"));
+        db.delete_cloudflare_dns_record_ownership(
+            "app.example.com",
+            "record-1",
+        )
+        .expect("delete ownership");
+        assert!(db
+            .list_cloudflare_dns_record_ownerships("app.example.com")
+            .expect("list ownership")
+            .is_empty());
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn deploy_webhook_tokens_are_hashed_and_rotate_off_database() {
+        let (db, dir) = open_temp_db();
+        let mut app = seed_app(&db);
+        assert!(app
+            .deploy_webhook_token
+            .as_deref()
+            .expect("stored hash")
+            .starts_with(crate::models::DEPLOY_WEBHOOK_HASH_PREFIX));
+
+        let secret = app.rotate_deploy_webhook_token();
+        let stored = app
+            .deploy_webhook_token
+            .as_deref()
+            .expect("rotated hash")
+            .to_string();
+        assert_ne!(stored, secret);
+        assert!(crate::models::deploy_webhook_hashes_equal(
+            &crate::models::hash_deploy_webhook_token(&secret),
+            &stored
+        ));
+        db.save_app(&app).expect("save rotated app");
+        let loaded = db.get_app(app.id).expect("load").expect("app");
+        assert_eq!(
+            loaded.deploy_webhook_token.as_deref(),
+            Some(stored.as_str())
         );
 
         let _ = std::fs::remove_dir_all(dir);

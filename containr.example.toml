@@ -45,13 +45,17 @@ client_secret = ""
 webhook_secret = ""
 
 [auth]
-# jwt signing secret - generate with: openssl rand -hex 32
+# jwt signing secret - a random one is generated when containr first
+# creates this file. to set your own: openssl rand -base64 32
+# containr refuses to start with a placeholder or a value < 32 chars
+# (local development override: CONTAINR_INSECURE_DEV_SECRETS=1)
 jwt_secret = "change-me-generate-with-openssl-rand-hex-32"
 # jwt token expiry in hours
 jwt_expiry_hours = 24
 
 [security]
-# encryption key for secrets - generate with: openssl rand -hex 32
+# encryption key for secrets - a random one is generated when containr
+# first creates this file. to set your own: openssl rand -base64 32
 encryption_key = "change-me-generate-with-openssl-rand-hex-32"
 # allowed cors origins for the api (empty array = deny cross-origin)
 cors_allowed_origins = [
@@ -69,6 +73,21 @@ certs_dir = "./data/certs"
 # use staging for testing (rate limit friendly, untrusted certs)
 # set to false for production (trusted certs)
 staging = true
+
+
+[runtime]
+# apply fallback memory/cpu/pids limits to services created after the
+# resource-limit upgrade when they leave limits unset. legacy services are
+# never given fallback limits. set false to disable fallback limits entirely.
+fallback_limits_enabled = true
+# fallback memory limit without an explicit limit (mib)
+default_memory_limit_mb = 2048
+# fallback cpu cores without an explicit limit
+default_cpu_limit = 2.0
+# maximum process ids per app/queue container (-1 disables docker's pid
+# limit). managed databases never receive this fallback; set a service-level
+# pids limit explicitly if one is needed.
+pids_limit = 512
 
 [storage]
 # base directory for app data volumes
@@ -93,3 +112,15 @@ rustfs_secret_key = ""
 [updates]
 # github owner/repo whose releases the server page checks and installs
 repo = "suryavirkapur/containr"
+# normalized release feed checked before falling back to the github api
+feed_url = "https://containr.svk77.com/api/releases"
+# stable or prerelease. stable installs currently running a prerelease keep
+# seeing prereleases until they reach a stable release.
+channel = "stable"
+# hours between background update checks; 0 disables them (manual checks stay available)
+check_interval_hours = 6
+# install verified updates automatically when no deployment is running
+auto_install = false
+# emergency escape hatch for unsigned releases when a release key is embedded;
+# sha256 verification always stays enabled
+allow_unsigned = false

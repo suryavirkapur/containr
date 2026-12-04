@@ -354,6 +354,8 @@ impl CronJobScheduler {
             working_dir: service.working_dir.clone(),
             memory_limit: service.memory_limit,
             cpu_limit: service.cpu_limit,
+            pids_limit: service.pids_limit,
+            legacy_no_default_limits: service.legacy_no_default_limits,
             network: Some(DockerNetworkAttachment {
                 name: network_name,
                 aliases: vec![format!("{}-cron", service.name)],

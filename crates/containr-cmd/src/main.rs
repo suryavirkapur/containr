@@ -496,7 +496,9 @@ struct ServiceSpec {
 #[tokio::main]
 async fn main() -> Result<()> {
     // reqwest uses rustls without a bundled crypto provider
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    if containr_crypto::install_default().is_err() {
+        anyhow::bail!("rustls crypto provider was already installed");
+    }
     let cli = Cli::parse();
 
     match cli.command {

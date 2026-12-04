@@ -620,6 +620,8 @@ impl DeploymentWorker {
                     working_dir: service.working_dir.clone(),
                     memory_limit: service.memory_limit,
                     cpu_limit: service.cpu_limit,
+                    pids_limit: service.pids_limit,
+                    legacy_no_default_limits: service.legacy_no_default_limits,
                     network: Some(DockerNetworkAttachment {
                         name: network_name.to_string(),
                         aliases: self.service_network_aliases(
@@ -843,18 +845,34 @@ impl DeploymentWorker {
             }
         }
 
-        let build_args = service
-            .build_args
-            .iter()
-            .map(|arg| (arg.key.clone(), arg.value.clone()))
-            .collect();
+        let (build_args, unsupported_secret_args) =
+            Self::split_image_build_args(&service.build_args);
 
         Ok(ImageBuildConfig {
             context_path: context_path.to_string_lossy().to_string(),
             dockerfile,
             target: service.build_target.clone(),
             build_args,
+            unsupported_secret_args,
         })
+    }
+
+    /// splits build args into ordinary args and secret names. docker's
+    /// classic build api stores build-args in image history, so secret
+    /// values are withheld unless buildkit secret support is available.
+    fn split_image_build_args(
+        args: &[containr_common::models::BuildArg],
+    ) -> (std::collections::HashMap<String, String>, Vec<String>) {
+        let mut ordinary = std::collections::HashMap::new();
+        let mut secret_names = Vec::new();
+        for arg in args {
+            if arg.secret {
+                secret_names.push(arg.key.clone());
+            } else {
+                ordinary.insert(arg.key.clone(), arg.value.clone());
+            }
+        }
+        (ordinary, secret_names)
     }
 
     /// build config for uploaded sources: the source root is the context
@@ -901,11 +919,11 @@ impl DeploymentWorker {
             context_path: context_path.to_string_lossy().to_string(),
             dockerfile: Some(dockerfile),
             target: service.build_target.clone(),
-            build_args: service
-                .build_args
-                .iter()
-                .map(|arg| (arg.key.clone(), arg.value.clone()))
-                .collect(),
+            build_args: Self::split_image_build_args(&service.build_args).0,
+            unsupported_secret_args: Self::split_image_build_args(
+                &service.build_args,
+            )
+            .1,
         })
     }
 
@@ -1250,22 +1268,47 @@ impl DeploymentWorker {
         let _ = tokio::fs::remove_dir_all(&repo_path).await;
 
         let source = job.source.clone();
-        // uploaded sources are already extracted plain directories
+        // uploaded sources are already extracted plain directories, and
+        // they are the only local paths a deployment may use
         if let DeploymentSource::LocalPath { path } = &source {
             let path = PathBuf::from(path);
             if is_uploaded_source(&self.work_dir, &path) {
                 return Ok(path);
             }
+            return Err(anyhow::anyhow!(
+                "refusing to clone a local path outside the uploads dir"
+            ));
         }
         let source_url = match &source {
-            DeploymentSource::LocalPath { path } => path.clone(),
             DeploymentSource::RemoteGit { url, .. } => url.clone(),
+            DeploymentSource::LocalPath { .. } => unreachable!(),
             DeploymentSource::None => {
                 return Err(anyhow::anyhow!(
                     "clone_repo called for deployment without source checkout"
                 ));
             }
         };
+
+        // revalidate before cloning: only https urls to public hosts may
+        // reach git, so a stored url can't smuggle in file://, ssh or an
+        // internal address
+        let validated =
+            containr_common::git_url::validate_git_source_url(&source_url)
+                .map_err(|reason| {
+                    anyhow::anyhow!("invalid repository url: {}", reason)
+                })?;
+        // a github token may only be attached when cloning from github
+        let github_host = validated.is_github_host();
+        let pinned =
+            containr_common::git_url::resolve_and_pin_git_host(&validated)
+                .await
+                .map_err(|reason| {
+                    anyhow::anyhow!(
+                        "repository host failed egress policy: {}",
+                        reason
+                    )
+                })?;
+        let source_url = validated.url;
 
         info!(
             url = %source_url,
@@ -1276,12 +1319,14 @@ impl DeploymentWorker {
 
         // shallow clone with the system git, which brings its own tls
         let token = match &source {
-            DeploymentSource::RemoteGit { token, .. } => token.clone(),
+            DeploymentSource::RemoteGit { token, .. } if github_host => {
+                token.clone()
+            }
             _ => None,
         };
-        let git = Git::new(token);
+        let git = Git::new(token, Some(pinned));
         let path = repo_path.to_string_lossy().to_string();
-        git.run(
+        git.run_transport(
             None,
             &[
                 "clone",
@@ -1410,11 +1455,15 @@ fn looks_like_commit_sha(value: &str) -> bool {
 /// list or the cloned repo's remote url.
 struct Git {
     token: Option<String>,
+    pinned: Option<containr_common::git_url::PinnedGitHost>,
 }
 
 impl Git {
-    fn new(token: Option<String>) -> Self {
-        Self { token }
+    fn new(
+        token: Option<String>,
+        pinned: Option<containr_common::git_url::PinnedGitHost>,
+    ) -> Self {
+        Self { token, pinned }
     }
 
     async fn run(
@@ -1422,7 +1471,52 @@ impl Git {
         dir: Option<&Path>,
         args: &[&str],
     ) -> anyhow::Result<String> {
+        self.run_inner(dir, args, false).await
+    }
+
+    /// like `run`, but for commands that contact a remote (clone, fetch).
+    /// restricts git to the https transport and tells git not to apply
+    /// user-controlled protocol decisions — clone urls are validated to
+    /// be https, this is defense in depth.
+    async fn run_transport(
+        &self,
+        dir: Option<&Path>,
+        args: &[&str],
+    ) -> anyhow::Result<String> {
+        self.run_inner(dir, args, true).await
+    }
+
+    async fn run_inner(
+        &self,
+        dir: Option<&Path>,
+        args: &[&str],
+        transport: bool,
+    ) -> anyhow::Result<String> {
         let mut command = tokio::process::Command::new("git");
+        if transport {
+            command
+                .args([
+                    "-c",
+                    "protocol.allow=never",
+                    "-c",
+                    "protocol.https.allow=always",
+                    "-c",
+                    "core.hooksPath=/dev/null",
+                    "-c",
+                    "http.followRedirects=false",
+                ])
+                // urls are validated https; this keeps git from applying
+                // user-controlled protocol decisions at all
+                .env("GIT_PROTOCOL_FROM_USER", "0");
+        }
+        if transport {
+            if let Some(pinned) = &self.pinned {
+                command.arg("-c").arg(format!(
+                    "http.curloptResolve={}",
+                    pinned.curl_resolve_entry()
+                ));
+            }
+        }
         if let Some(dir) = dir {
             command.arg("-C").arg(dir);
         }
@@ -1489,8 +1583,11 @@ async fn checkout_commit(
                     "short sha not present in shallow clone"
                 ));
             }
-            git.run(Some(repo), &["fetch", "--depth", "1", "origin", sha])
-                .await?;
+            git.run_transport(
+                Some(repo),
+                &["fetch", "--depth", "1", "origin", sha],
+            )
+            .await?;
             sha.to_string()
         }
     };
@@ -1652,7 +1749,7 @@ mod tests {
     async fn git_clone_checks_out_the_requested_commit() {
         let root = tempfile::tempdir().expect("tempdir");
         let origin = root.path().join("origin");
-        let git = Git::new(None);
+        let git = Git::new(None, None);
         let run = |dir: &Path, args: &[&str]| {
             let status = std::process::Command::new("git")
                 .arg("-C")
@@ -1750,6 +1847,27 @@ mod tests {
 
         let result = worker.topological_sort_services(&[api, web]);
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn secret_build_args_are_never_passed_as_build_args() {
+        let args = vec![
+            containr_common::models::BuildArg {
+                key: "PUBLIC".to_string(),
+                value: "visible".to_string(),
+                secret: false,
+            },
+            containr_common::models::BuildArg {
+                key: "TOKEN".to_string(),
+                value: "hidden".to_string(),
+                secret: true,
+            },
+        ];
+        let (ordinary, secrets) =
+            DeploymentWorker::split_image_build_args(&args);
+        assert_eq!(ordinary.get("PUBLIC").map(String::as_str), Some("visible"));
+        assert!(!ordinary.contains_key("TOKEN"));
+        assert_eq!(secrets, vec!["TOKEN".to_string()]);
     }
 
     #[test]

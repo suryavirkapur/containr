@@ -71,7 +71,7 @@ pub fn issue_gate_token(
         exp: (now + kind.ttl()).timestamp(),
     };
     encode(
-        &Header::new(Algorithm::HS256),
+        &Header::new(Algorithm::HS512),
         &claims,
         &EncodingKey::from_secret(secret.as_bytes()).ok()?,
     )
@@ -86,7 +86,9 @@ pub fn verify_gate_token(
     host: &str,
     kind: GateTokenKind,
 ) -> Option<Uuid> {
-    let mut validation = Validation::new(Algorithm::HS256);
+    let mut validation = Validation::new(Algorithm::HS512);
+    // accept tokens issued before the hs512 migration until they expire
+    validation.algorithms.push(Algorithm::HS256);
     validation.leeway = 5;
     let claims = decode::<GateClaims>(
         token,
@@ -161,5 +163,49 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn legacy_hs256_tokens_still_validate() {
+        let user = Uuid::new_v4();
+        let now = Utc::now();
+        let claims = GateClaims {
+            sub: user,
+            host: "adminer.example.com".to_string(),
+            kind: GateTokenKind::Pass.as_str().to_string(),
+            iat: now.timestamp(),
+            exp: (now + Duration::seconds(30)).timestamp(),
+        };
+        let token = encode(
+            &Header::new(Algorithm::HS256),
+            &claims,
+            &EncodingKey::from_secret("s3cret".as_bytes())
+                .expect("test secret should be valid"),
+        )
+        .expect("legacy token should encode");
+
+        assert_eq!(
+            verify_gate_token(
+                "s3cret",
+                &token,
+                "adminer.example.com",
+                GateTokenKind::Pass
+            ),
+            Some(user)
+        );
+    }
+
+    #[test]
+    fn new_tokens_use_hs512() {
+        let token = issue_gate_token(
+            "s3cret",
+            Uuid::new_v4(),
+            "adminer.example.com",
+            GateTokenKind::Pass,
+        )
+        .expect("pass");
+        let header = jsonwebtoken::decode_header(&token)
+            .expect("token header should decode");
+        assert_eq!(header.alg, Algorithm::HS512);
     }
 }

@@ -6,7 +6,7 @@ use argon2::{
 };
 use chrono::{Duration, Utc};
 use jsonwebtoken::{
-    decode, encode, DecodingKey, EncodingKey, Header, Validation,
+    decode, encode, Algorithm, DecodingKey, EncodingKey, Header, Validation,
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -107,7 +107,7 @@ pub fn create_exec_token(
     };
 
     let token = encode(
-        &Header::default(),
+        &Header::new(Algorithm::HS512),
         &claims,
         &EncodingKey::from_secret(secret.as_bytes())
             .map_err(|e| Error::Internal(format!("invalid secret: {}", e)))?,
@@ -125,7 +125,7 @@ pub fn validate_token(token: &str, secret: &str) -> Result<Claims> {
         token,
         &DecodingKey::from_secret(secret.as_bytes())
             .map_err(|e| Error::Internal(format!("invalid secret: {}", e)))?,
-        &Validation::default(),
+        &token_validation(),
     )
     .map_err(|e| Error::Unauthorized(format!("invalid token: {}", e)))?;
 
@@ -141,7 +141,7 @@ pub fn validate_exec_token(
         token,
         &DecodingKey::from_secret(secret.as_bytes())
             .map_err(|e| Error::Internal(format!("invalid secret: {}", e)))?,
-        &Validation::default(),
+        &token_validation(),
     )
     .map_err(|e| Error::Unauthorized(format!("invalid exec token: {}", e)))?;
 
@@ -156,6 +156,13 @@ pub fn validate_exec_token(
     }
 
     Ok(claims)
+}
+
+fn token_validation() -> Validation {
+    let mut validation = Validation::new(Algorithm::HS512);
+    // accept session and exec tokens issued before the hs512 migration
+    validation.algorithms.push(Algorithm::HS256);
+    validation
 }
 
 /// extracts the bearer token from an authorization header
@@ -178,7 +185,7 @@ fn create_claims_token(
     };
 
     encode(
-        &Header::default(),
+        &Header::new(Algorithm::HS512),
         &claims,
         &EncodingKey::from_secret(secret.as_bytes())
             .map_err(|e| Error::Internal(format!("invalid secret: {}", e)))?,

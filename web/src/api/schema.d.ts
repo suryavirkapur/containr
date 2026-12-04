@@ -254,6 +254,76 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/cloudflare/domain-grants": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** list admin-managed cloudflare domain grants */
+        get: operations["list_cloudflare_domain_grants"];
+        put?: never;
+        /** allow one owner's services to use a cloudflare domain or zone suffix */
+        post: operations["create_cloudflare_domain_grant"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/cloudflare/domain-grants/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** revoke a domain grant */
+        delete: operations["delete_cloudflare_domain_grant"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/cloudflare/takeover-grants": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** list exact-hostname dns takeover approvals */
+        get: operations["list_cloudflare_takeover_grants"];
+        put?: never;
+        /** approve overwriting foreign dns records at one exact hostname once */
+        post: operations["create_cloudflare_takeover_grant"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/cloudflare/takeover-grants/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** revoke an exact-hostname dns takeover approval */
+        delete: operations["delete_cloudflare_takeover_grant"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/cloudflare/zones": {
         parameters: {
             query?: never;
@@ -685,6 +755,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/services/{id}/deploy-webhook-token/rotate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["rotate_deploy_webhook_token"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/services/{id}/deploy/dockerfile": {
         parameters: {
             query?: never;
@@ -1036,7 +1122,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** check github for a newer containr release (admin) */
+        /** check for a newer containr release (admin) */
         get: operations["check_update"];
         put?: never;
         /** download and install a containr release, then restart (admin) */
@@ -1220,6 +1306,15 @@ export interface components {
             /** Format: int64 */
             reclaimed_bytes: number;
         };
+        /** @description cloudflare domain grant as administered by an admin */
+        CloudflareDomainGrantResponse: {
+            created_at: string;
+            /** @description domain or zone suffix; exact names and subdomains are allowed */
+            domain: string;
+            id: string;
+            owner_email?: string | null;
+            owner_id: string;
+        };
         /** @description how a cloudflare domain is doing after the last sync */
         CloudflareDomainResponse: {
             /** @description whether the proxied cname exists on cloudflare */
@@ -1251,6 +1346,14 @@ export interface components {
             tunnel_name?: string | null;
             /** @description zones the account can manage, cached from the last sync */
             zones: components["schemas"]["CloudflareZoneResponse"][];
+        };
+        /** @description exact-hostname dns takeover approval */
+        CloudflareTakeoverGrantResponse: {
+            created_at: string;
+            hostname: string;
+            id: string;
+            owner_email?: string | null;
+            owner_id: string;
         };
         /** @description a dns zone the connected account can manage */
         CloudflareZoneResponse: {
@@ -1316,6 +1419,18 @@ export interface components {
             /** @description bucket name */
             name: string;
         };
+        CreateCloudflareDomainGrantRequest: {
+            /** @description domain or zone suffix, for example example.com or app.example.com */
+            domain: string;
+            /** Format: uuid */
+            owner_id: string;
+        };
+        CreateCloudflareTakeoverGrantRequest: {
+            /** @description exact hostname whose pre-existing dns records may be overwritten once */
+            hostname: string;
+            /** Format: uuid */
+            owner_id: string;
+        };
         /** @description registry credentials to save */
         CreateRegistryRequest: {
             password: string;
@@ -1350,6 +1465,11 @@ export interface components {
             /** Format: int64 */
             memory_limit_mb?: number | null;
             name: string;
+            /**
+             * Format: int64
+             * @description explicit docker pids limit; managed databases receive no fallback pids limit
+             */
+            pids_limit?: number | null;
             /** @enum {string} */
             source: "template";
             template: string;
@@ -1581,6 +1701,8 @@ export interface components {
             domains: string[];
             /** Format: int32 */
             external_port?: number | null;
+            /** @description whether the external host port is reachable from other machines */
+            external_port_public: boolean;
             group_id?: string | null;
             http_only_domains: string[];
             id: string;
@@ -1605,11 +1727,14 @@ export interface components {
             proxy_enabled: boolean;
             /** Format: int32 */
             proxy_external_port?: number | null;
+            /** @description whether the proxy host port is reachable from other machines */
+            proxy_external_port_public: boolean;
             /** Format: int32 */
             proxy_port?: number | null;
             public_http: boolean;
             public_ip?: string | null;
             resource_kind: string;
+            resource_limits: components["schemas"]["ResourceLimitsResponse"];
             /** Format: int32 */
             running_instances: number;
             schedule?: string | null;
@@ -1632,6 +1757,33 @@ export interface components {
             /** @description user password */
             password: string;
         };
+        /**
+         * @description direct host-port exposure settings for managed databases and queues.
+         *     port fields use tri-state semantics: absent keeps the current port, null
+         *     unpublishes it, and a number publishes that host port. newly published
+         *     ports are loopback-only unless the matching public flag is set to true.
+         */
+        ManagedNetworkingRequest: {
+            /** Format: int32 */
+            external_port?: number | null;
+            external_port_public?: boolean | null;
+            /** Format: int32 */
+            proxy_external_port?: number | null;
+            proxy_external_port_public?: boolean | null;
+        };
+        /**
+         * @description explicit resource limits for managed databases and queues. fields are
+         *     tri-state: absent keeps the current value, null clears it, and a number
+         *     sets it. cleared values then follow the service's legacy/fallback state.
+         */
+        ManagedResourcesRequest: {
+            /** Format: double */
+            cpu_limit?: number | null;
+            /** Format: int64 */
+            memory_limit_mb?: number | null;
+            /** Format: int64 */
+            pids_limit?: number | null;
+        };
         MoveServiceRequest: {
             /** @description target project (app) id; null moves the service out of any project */
             group_id?: string | null;
@@ -1643,6 +1795,8 @@ export interface components {
             host_port: number;
             /** @description "tcp" (default) or "udp" */
             protocol?: string | null;
+            /** @description publish on all host interfaces. omitted/false means loopback-only. */
+            public?: boolean | null;
         };
         PortMappingResponse: {
             /** Format: int32 */
@@ -1651,6 +1805,17 @@ export interface components {
             host_port: number;
             /** @description "tcp" or "udp" */
             protocol: string;
+            /** @description true when reachable from other machines; false is loopback-only */
+            public: boolean;
+        };
+        /** @description post-quantum tls status of the process-default rustls provider */
+        PostQuantumTlsStatus: {
+            /** @description whether X25519MLKEM768 is offered by users of the process default */
+            hybrid_key_exchange_offered: boolean;
+            /** @description key exchange groups offered in preference order */
+            key_exchange_groups: string[];
+            /** @description first key exchange group offered to capable peers */
+            preferred_key_exchange_group?: string | null;
         };
         /** @description project summary */
         ProjectResponse: {
@@ -1711,6 +1876,39 @@ export interface components {
             name: string;
             private: boolean;
         };
+        ResourceLimitsResponse: {
+            /**
+             * Format: double
+             * @description explicit cpu limit stored on the service, if any
+             */
+            cpu_limit?: number | null;
+            /** @description explicit, fallback, none, or legacy_none */
+            cpu_state: string;
+            /** Format: double */
+            effective_cpu_limit?: number | null;
+            /** Format: int64 */
+            effective_memory_limit_mb?: number | null;
+            /** Format: int64 */
+            effective_pids_limit?: number | null;
+            /** @description whether fallback limits are enabled in containr.toml */
+            fallback_limits_enabled: boolean;
+            /** @description true for services present before fallback limits were introduced */
+            legacy_no_default_limits: boolean;
+            /**
+             * Format: int64
+             * @description explicit memory limit stored on the service, if any
+             */
+            memory_limit_mb?: number | null;
+            /** @description explicit, fallback, none, or legacy_none */
+            memory_state: string;
+            /**
+             * Format: int64
+             * @description explicit docker pids limit stored on the service, if any
+             */
+            pids_limit?: number | null;
+            /** @description explicit, fallback, none, or legacy_none */
+            pids_state: string;
+        };
         /** @description asks for the stored value of one secret environment variable */
         RevealEnvVarRequest: {
             key: string;
@@ -1734,6 +1932,11 @@ export interface components {
              *     responding (max 600); the response then shows the final status
              */
             timeout_secs?: number | null;
+        };
+        /** @description newly rotated deploy webhook secret; shown only in this response */
+        RotateDeployWebhookResponse: {
+            webhook_path: string;
+            webhook_token: string;
         };
         ServiceContainerMetrics: {
             /** Format: int64 */
@@ -1821,6 +2024,11 @@ export interface components {
              *     value, null clears it
              */
             notes?: string | null;
+            /**
+             * Format: int64
+             * @description explicit docker pids limit; -1 means unlimited. omitted/null leaves it unset
+             */
+            pids_limit?: number | null;
             /** Format: int32 */
             port: number;
             /** @description published host ports. absent keeps the current mappings */
@@ -1864,12 +2072,15 @@ export interface components {
             health_check?: components["schemas"]["HealthCheckResponse"] | null;
             http_only_domains: string[];
             image?: string | null;
+            legacy_no_default_limits: boolean;
             login_gate?: components["schemas"]["LoginGateResponse"] | null;
             /** Format: int64 */
             memory_limit_mb?: number | null;
             mounts: components["schemas"]["ServiceMountRequest"][];
             name: string;
             notes?: string | null;
+            /** Format: int64 */
+            pids_limit?: number | null;
             /** Format: int32 */
             port: number;
             port_mappings: components["schemas"]["PortMappingResponse"][];
@@ -1967,6 +2178,7 @@ export interface components {
             images: number;
             kernel?: string | null;
             os?: string | null;
+            post_quantum_tls: components["schemas"]["PostQuantumTlsStatus"];
             public_ip?: string | null;
             version: string;
         };
@@ -1998,20 +2210,28 @@ export interface components {
             /** Format: int64 */
             uptime_seconds: number;
         };
-        /** @description result of checking github for a newer release */
+        /** @description result of checking for a newer release */
         UpdateCheckResponse: {
             /** @description whether this server can install the update itself */
             can_install: boolean;
+            /** @description configured update channel: `stable` or `prerelease` */
+            channel: string;
+            /** @description rfc 3339 time when the server last contacted the release source */
+            checked_at: string;
             current_version: string;
+            /** @description whether this response came from the server's cached periodic check */
+            from_cache: boolean;
             /** @description why installing isn't possible, when `can_install` is false */
             install_blocker?: string | null;
-            /** @description newest release version, without the leading `v` */
+            /** @description newest release version in the configured channel, without `v` */
             latest_version?: string | null;
             published_at?: string | null;
             release_name?: string | null;
             /** @description release notes (markdown) */
             release_notes?: string | null;
             release_url?: string | null;
+            /** @description release source used for this check: `feed` or `github` */
+            source: string;
             update_available: boolean;
         };
         /** @description project rename request */
@@ -2024,6 +2244,8 @@ export interface components {
             branch?: string | null;
             env_vars?: components["schemas"]["EnvVarRequest"][] | null;
             github_url?: string | null;
+            networking?: components["schemas"]["ManagedNetworkingRequest"] | null;
+            resources?: components["schemas"]["ManagedResourcesRequest"] | null;
             rollout_strategy?: string | null;
             service?: components["schemas"]["ServiceRequest"] | null;
         };
@@ -2401,6 +2623,15 @@ export interface operations {
             };
             /** @description invalid credentials */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description too many login attempts */
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -2878,6 +3109,280 @@ export interface operations {
             };
             /** @description forbidden */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    list_cloudflare_domain_grants: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description domain grants */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloudflareDomainGrantResponse"][];
+                };
+            };
+            /** @description unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    create_cloudflare_domain_grant: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateCloudflareDomainGrantRequest"];
+            };
+        };
+        responses: {
+            /** @description domain grant created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloudflareDomainGrantResponse"];
+                };
+            };
+            /** @description invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    delete_cloudflare_domain_grant: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description grant id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description domain grant deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    list_cloudflare_takeover_grants: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description takeover grants */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloudflareTakeoverGrantResponse"][];
+                };
+            };
+            /** @description unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    create_cloudflare_takeover_grant: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateCloudflareTakeoverGrantRequest"];
+            };
+        };
+        responses: {
+            /** @description takeover approved */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloudflareTakeoverGrantResponse"];
+                };
+            };
+            /** @description invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    delete_cloudflare_takeover_grant: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description takeover grant id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description takeover grant deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description not found */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4234,6 +4739,56 @@ export interface operations {
             };
         };
     };
+    rotate_deploy_webhook_token: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description service id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description new deploy webhook secret, shown once */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RotateDeployWebhookResponse"];
+                };
+            };
+            /** @description unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description read-only token or wrong owner */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description service not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
     deploy_dockerfile: {
         parameters: {
             query?: never;
@@ -5437,7 +5992,10 @@ export interface operations {
     };
     check_update: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description contact the release source instead of returning the cached result */
+                force?: boolean;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -5471,7 +6029,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description github error */
+            /** @description release source error */
             502: {
                 headers: {
                     [name: string]: unknown;
@@ -5540,7 +6098,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description github or download error */
+            /** @description release source or download error */
             502: {
                 headers: {
                     [name: string]: unknown;
