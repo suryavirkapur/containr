@@ -78,6 +78,10 @@ enum Command {
     /// sysvinit
     #[command(subcommand)]
     Service(ServiceCommand),
+    /// generate an ML-DSA-65 release signing key
+    ReleaseKeygen(ReleaseKeygenArgs),
+    /// sign a release binary with ML-DSA-65
+    ReleaseSign(ReleaseSignArgs),
     #[command(subcommand)]
     Docker(DockerCommand),
 }
@@ -151,6 +155,22 @@ struct SetupSystemdArgs {
     start: bool,
 }
 
+#[derive(ClapArgs, Debug)]
+struct ReleaseKeygenArgs {
+    /// private key file to create; must not already exist
+    #[arg(long, default_value = "containr-release-signing.key")]
+    output: PathBuf,
+}
+
+#[derive(ClapArgs, Debug)]
+struct ReleaseSignArgs {
+    /// binary to sign
+    file: PathBuf,
+    /// base64-encoded private seed created by release-keygen
+    #[arg(long)]
+    key: PathBuf,
+}
+
 #[derive(Subcommand, Debug)]
 enum DockerCommand {
     Check,
@@ -194,6 +214,8 @@ async fn main() -> anyhow::Result<()> {
                 logging::init_console_logging(&cli.server.log_level)?;
             run_service_command(command, &cli.server.log_level)
         }
+        Some(Command::ReleaseKeygen(args)) => run_release_keygen_command(&args),
+        Some(Command::ReleaseSign(args)) => run_release_sign_command(&args),
         Some(Command::Docker(command)) => {
             let _logging =
                 logging::init_console_logging(&cli.server.log_level)?;
@@ -755,6 +777,81 @@ fn run_service_command(
             service::restart(init, &args.service_name)
         }
     }
+}
+
+fn run_release_keygen_command(args: &ReleaseKeygenArgs) -> anyhow::Result<()> {
+    use std::io::Write;
+
+    if args.output.exists() {
+        return Err(anyhow!(
+            "{} already exists; refusing to overwrite a signing key",
+            args.output.display()
+        ));
+    }
+
+    let key = containr_crypto::release_signing::generate_signing_key();
+    let public = containr_crypto::release_signing::verifying_key(&key);
+    let encoded_private =
+        containr_crypto::release_signing::encode_signing_key(&key);
+    let encoded_public =
+        containr_crypto::release_signing::encode_verifying_key(&public);
+
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&args.output).with_context(|| {
+        format!("failed to create {}", args.output.display())
+    })?;
+    writeln!(file, "{}", encoded_private).with_context(|| {
+        format!("failed to write {}", args.output.display())
+    })?;
+    file.sync_all().with_context(|| {
+        format!("failed to write {}", args.output.display())
+    })?;
+
+    eprintln!("wrote the private key to {}", args.output.display());
+    println!("{}", encoded_public);
+    Ok(())
+}
+
+fn run_release_sign_command(args: &ReleaseSignArgs) -> anyhow::Result<()> {
+    let encoded_key = std::fs::read_to_string(&args.key)
+        .with_context(|| format!("failed to read {}", args.key.display()))?;
+    let key =
+        containr_crypto::release_signing::decode_signing_key(&encoded_key)
+            .map_err(|error| {
+                anyhow!(
+                    "failed to decode {} as an ML-DSA-65 signing key: {}",
+                    args.key.display(),
+                    error
+                )
+            })?;
+    let binary = std::fs::read(&args.file)
+        .with_context(|| format!("failed to read {}", args.file.display()))?;
+    let signature = containr_crypto::release_signing::encode_signature(
+        &containr_crypto::release_signing::sign_bytes(&key, &binary),
+    );
+
+    let signature_path = args.file.with_file_name(format!(
+        "{}.sig",
+        args.file
+            .file_name()
+            .map(|name| name.to_string_lossy().to_string())
+            .ok_or_else(|| anyhow!(
+                "{} has no file name",
+                args.file.display()
+            ))?
+    ));
+    std::fs::write(&signature_path, format!("{}\n", signature)).with_context(
+        || format!("failed to write {}", signature_path.display()),
+    )?;
+
+    println!("{}", signature_path.display());
+    Ok(())
 }
 
 async fn run_docker_command(command: DockerCommand) -> anyhow::Result<()> {

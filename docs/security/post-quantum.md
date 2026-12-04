@@ -43,6 +43,18 @@ post-quantum protection when they offer `X25519MLKEM768` too.
 order. This is an enabled/offered status, not proof that any particular
 connection negotiated the hybrid group.
 
+## Release signatures
+
+Release binaries are signed with ML-DSA-65 (FIPS 204) using the pure-Rust
+RustCrypto `ml-dsa` implementation. The updater verifies the signature over
+the exact binary bytes with a public key embedded in containr before the
+binary is allowed to replace the running executable. Private signing keys
+are 32-byte ML-DSA seeds held outside the repository (the release workflow
+reads it from the `CONTAINR_RELEASE_SIGNING_KEY` secret). Builds with an
+empty public-key file skip verification with a warning; the escape hatch and rotation procedure are documented in
+`docs/updates.md`. This is independent of TLS certificates and does not use
+OpenSSL or aws-lc.
+
 ## Symmetric cryptography and hashes
 
 - Secrets at rest use AES-256-GCM with random 96-bit nonces. AES-256 is the
@@ -99,7 +111,8 @@ be post-quantum until GitHub supports another algorithm.
 
 ## Tests
 
-`crates/containr-crypto` contains in-memory rustls handshake tests covering:
+`crates/containr-crypto` contains release-signature round-trip, tamper and
+wrong-key tests, plus in-memory rustls handshake tests covering:
 
 - successful `X25519MLKEM768` negotiation;
 - the standardized hybrid key-share sizes, ordering, and shared-secret

@@ -1122,7 +1122,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** check github for a newer containr release (admin) */
+        /** check for a newer containr release (admin) */
         get: operations["check_update"];
         put?: never;
         /** download and install a containr release, then restart (admin) */
@@ -2210,20 +2210,28 @@ export interface components {
             /** Format: int64 */
             uptime_seconds: number;
         };
-        /** @description result of checking github for a newer release */
+        /** @description result of checking for a newer release */
         UpdateCheckResponse: {
             /** @description whether this server can install the update itself */
             can_install: boolean;
+            /** @description configured update channel: `stable` or `prerelease` */
+            channel: string;
+            /** @description rfc 3339 time when the server last contacted the release source */
+            checked_at: string;
             current_version: string;
+            /** @description whether this response came from the server's cached periodic check */
+            from_cache: boolean;
             /** @description why installing isn't possible, when `can_install` is false */
             install_blocker?: string | null;
-            /** @description newest release version, without the leading `v` */
+            /** @description newest release version in the configured channel, without `v` */
             latest_version?: string | null;
             published_at?: string | null;
             release_name?: string | null;
             /** @description release notes (markdown) */
             release_notes?: string | null;
             release_url?: string | null;
+            /** @description release source used for this check: `feed` or `github` */
+            source: string;
             update_available: boolean;
         };
         /** @description project rename request */
@@ -5984,7 +5992,10 @@ export interface operations {
     };
     check_update: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description contact the release source instead of returning the cached result */
+                force?: boolean;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -6018,7 +6029,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description github error */
+            /** @description release source error */
             502: {
                 headers: {
                     [name: string]: unknown;
@@ -6087,7 +6098,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description github or download error */
+            /** @description release source or download error */
             502: {
                 headers: {
                     [name: string]: unknown;

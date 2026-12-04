@@ -41,6 +41,9 @@ pub struct AppState {
     pub cert_request_tx: Option<mpsc::Sender<String>>,
     /// coordinates the cloudflare tunnel, dns records and the firewall
     pub cloudflare: Option<Arc<crate::cloudflare::CloudflareManager>>,
+    /// last successful periodic or manual update check
+    pub update_check:
+        Arc<RwLock<Option<crate::handlers::updates::UpdateCheckResponse>>>,
 }
 
 impl AppState {
@@ -67,6 +70,7 @@ impl AppState {
             login_limiter: crate::rate_limit::LoginRateLimiter::new(),
             cert_request_tx,
             cloudflare,
+            update_check: Arc::new(RwLock::new(None)),
         })
     }
 

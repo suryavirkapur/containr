@@ -1,7 +1,7 @@
 #!/bin/sh
 # installs or updates containr from github releases.
 #
-#   curl -fsSL https://raw.githubusercontent.com/suryavirkapur/containr/main/install.sh | sudo sh
+#   curl -fsSL https://containr.svk77.com/install.sh | sudo sh
 #   curl -fsSL .../install.sh | sudo sh -s -- --domain example.com --email you@example.com
 #
 # first run: downloads the static binary, writes /opt/containr/containr.toml
@@ -9,6 +9,8 @@
 # runit, dinit or sysvinit). later runs replace the binary with the newest
 # (or --version) release and restart the service; the config is never
 # overwritten. run with --help for options. posix sh, so it works on alpine.
+# the script itself verifies sha256 checksums; ML-DSA signatures are
+# verified by the containr updater instead.
 
 set -eu
 # shellcheck disable=SC3040
@@ -139,6 +141,11 @@ backup_enabled = false
 
 [updates]
 repo = "$repo"
+feed_url = "https://containr.svk77.com/api/releases"
+channel = "stable"
+check_interval_hours = 6
+auto_install = false
+allow_unsigned = false
 EOF
     umask "$old_umask"
     say "wrote $path"

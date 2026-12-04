@@ -63,6 +63,7 @@ pub async fn run_server(
         cloudflare,
     )?;
     let replay_state = state.clone();
+    updates::spawn_update_checker(state.clone());
 
     // cors layer
     let cors = if config_snapshot.security.cors_allowed_origins.is_empty() {

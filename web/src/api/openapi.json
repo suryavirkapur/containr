@@ -4967,8 +4967,19 @@
         "tags": [
           "system"
         ],
-        "summary": "check github for a newer containr release (admin)",
+        "summary": "check for a newer containr release (admin)",
         "operationId": "check_update",
+        "parameters": [
+          {
+            "name": "force",
+            "in": "query",
+            "description": "contact the release source instead of returning the cached result",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "update status",
@@ -5001,7 +5012,7 @@
             }
           },
           "502": {
-            "description": "github error",
+            "description": "release source error",
             "content": {
               "application/json": {
                 "schema": {
@@ -5085,7 +5096,7 @@
             }
           },
           "502": {
-            "description": "github or download error",
+            "description": "release source or download error",
             "content": {
               "application/json": {
                 "schema": {
@@ -8646,10 +8657,14 @@
       },
       "UpdateCheckResponse": {
         "type": "object",
-        "description": "result of checking github for a newer release",
+        "description": "result of checking for a newer release",
         "required": [
           "current_version",
           "update_available",
+          "source",
+          "channel",
+          "checked_at",
+          "from_cache",
           "can_install"
         ],
         "properties": {
@@ -8657,8 +8672,20 @@
             "type": "boolean",
             "description": "whether this server can install the update itself"
           },
+          "channel": {
+            "type": "string",
+            "description": "configured update channel: `stable` or `prerelease`"
+          },
+          "checked_at": {
+            "type": "string",
+            "description": "rfc 3339 time when the server last contacted the release source"
+          },
           "current_version": {
             "type": "string"
+          },
+          "from_cache": {
+            "type": "boolean",
+            "description": "whether this response came from the server's cached periodic check"
           },
           "install_blocker": {
             "type": [
@@ -8672,7 +8699,7 @@
               "string",
               "null"
             ],
-            "description": "newest release version, without the leading `v`"
+            "description": "newest release version in the configured channel, without `v`"
           },
           "published_at": {
             "type": [
@@ -8698,6 +8725,10 @@
               "string",
               "null"
             ]
+          },
+          "source": {
+            "type": "string",
+            "description": "release source used for this check: `feed` or `github`"
           },
           "update_available": {
             "type": "boolean"

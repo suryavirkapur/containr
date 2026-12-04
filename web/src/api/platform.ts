@@ -97,11 +97,16 @@ export type UpdateCheck = {
 	release_url: string | null;
 	release_notes: string | null;
 	published_at: string | null;
+	source: "feed" | "github" | string;
+	channel: "stable" | "prerelease" | string;
+	checked_at: string;
+	from_cache: boolean;
 	can_install: boolean;
 	install_blocker: string | null;
 };
 
-export const checkForUpdate = () => request<UpdateCheck>("GET", "/api/system/update");
+export const checkForUpdate = (force = false) =>
+	request<UpdateCheck>("GET", force ? "/api/system/update?force=true" : "/api/system/update");
 
 export const installUpdate = (version: string) =>
 	request<{ version: string; restarting: boolean }>("POST", "/api/system/update", { version });

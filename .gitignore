@@ -38,3 +38,6 @@ containr.local.toml
 /data-local/
 .claude/dev-user.json
 .claude/dev-session.json
+
+# cloudflare worker local state
+.wrangler/

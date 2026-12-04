@@ -238,22 +238,74 @@ fn default_cors_allowed_origins() -> Vec<String> {
     ]
 }
 
+/// release channel selected for self-updates
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum UpdateChannel {
+    /// stable releases; prerelease installs keep seeing prereleases until
+    /// they reach a stable release (see docs/updates.md)
+    #[default]
+    Stable,
+    /// stable and prerelease tags
+    Prerelease,
+}
+
+impl UpdateChannel {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Stable => "stable",
+            Self::Prerelease => "prerelease",
+        }
+    }
+}
+
 /// self-update configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpdatesConfig {
     /// github `owner/repo` whose releases provide containr binaries
     #[serde(default = "default_updates_repo")]
     pub repo: String,
+    /// normalized release feed checked before falling back to github
+    #[serde(default = "default_updates_feed_url")]
+    pub feed_url: String,
+    /// release channel to follow
+    #[serde(default)]
+    pub channel: UpdateChannel,
+    /// hours between background checks; 0 disables the background task
+    #[serde(default = "default_updates_check_interval_hours")]
+    pub check_interval_hours: u64,
+    /// install new releases automatically when no deployment is running
+    #[serde(default)]
+    pub auto_install: bool,
+    /// accept unsigned or badly signed releases even when a trusted public
+    /// key is embedded. sha256 verification always stays enabled
+    #[serde(default)]
+    pub allow_unsigned: bool,
 }
 
 fn default_updates_repo() -> String {
     "suryavirkapur/containr".to_string()
 }
 
+fn default_updates_feed_url() -> String {
+    "https://containr.svk77.com/api/releases".to_string()
+}
+
+fn default_updates_check_interval_hours() -> u64 {
+    6
+}
+
 impl Default for UpdatesConfig {
     fn default() -> Self {
         Self {
             repo: default_updates_repo(),
+            feed_url: default_updates_feed_url(),
+            channel: UpdateChannel::Stable,
+            check_interval_hours: default_updates_check_interval_hours(),
+            auto_install: false,
+            allow_unsigned: false,
         }
     }
 }
@@ -449,6 +501,14 @@ staging = true
         assert_eq!(config.storage.rustfs_public_hostname, None);
         assert!(config.storage.rustfs_access_key.is_empty());
         assert!(config.storage.rustfs_secret_key.is_empty());
+        assert_eq!(
+            config.updates.feed_url,
+            "https://containr.svk77.com/api/releases"
+        );
+        assert_eq!(config.updates.channel, UpdateChannel::Stable);
+        assert_eq!(config.updates.check_interval_hours, 6);
+        assert!(!config.updates.auto_install);
+        assert!(!config.updates.allow_unsigned);
     }
 
     #[test]

@@ -112,3 +112,15 @@ rustfs_secret_key = ""
 [updates]
 # github owner/repo whose releases the server page checks and installs
 repo = "suryavirkapur/containr"
+# normalized release feed checked before falling back to the github api
+feed_url = "https://containr.svk77.com/api/releases"
+# stable or prerelease. stable installs currently running a prerelease keep
+# seeing prereleases until they reach a stable release.
+channel = "stable"
+# hours between background update checks; 0 disables them (manual checks stay available)
+check_interval_hours = 6
+# install verified updates automatically when no deployment is running
+auto_install = false
+# emergency escape hatch for unsigned releases when a release key is embedded;
+# sha256 verification always stays enabled
+allow_unsigned = false

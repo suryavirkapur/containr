@@ -30,7 +30,8 @@ import { appInitials, catalogApps, catalogCategories, representativeApps } from 
 
 const githubUrl = "https://github.com/suryavirkapur/containr";
 const installCommand =
-	"curl -fsSL https://raw.githubusercontent.com/suryavirkapur/containr/main/install.sh | sudo sh -s -- --domain example.com --email you@example.com";
+	"curl -fsSL https://containr.svk77.com/install.sh | sudo sh -s -- --domain example.com --email you@example.com";
+const rawInstallUrl = "https://raw.githubusercontent.com/suryavirkapur/containr/main/install.sh";
 
 const features: Array<{ icon: JSX.Element; title: string; copy: string }> = [
 	{
@@ -330,6 +331,18 @@ const Home = () => {
 									<ExternalLink aria-hidden="true" />
 								</a>
 							</div>
+							<p class="mt-3 text-xs leading-5 text-fg-subtle">
+								If this site is unavailable, use the same installer{" "}
+								<a
+									href={rawInstallUrl}
+									target="_blank"
+									rel="noreferrer noopener"
+									class="underline underline-offset-2 hover:text-fg"
+								>
+									from GitHub
+								</a>
+								.
+							</p>
 						</div>
 						<ul
 							class="mt-8 flex flex-wrap gap-x-5 gap-y-2 text-sm text-fg-muted"

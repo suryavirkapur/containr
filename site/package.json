@@ -9,10 +9,13 @@
 	},
 	"scripts": {
 		"dev": "vite --host 127.0.0.1",
-		"build": "vite build",
+		"build": "vite build && node scripts/copy-install.mjs",
 		"preview": "vite preview --host 127.0.0.1",
 		"typecheck": "tsc --noEmit",
-		"lint": "biome check ."
+		"lint": "biome check .",
+		"test": "vitest run",
+		"dev:worker": "pnpm run build && wrangler dev",
+		"deploy": "pnpm run build && wrangler deploy"
 	},
 	"dependencies": {
 		"lucide-solid": "1.74.0",
@@ -21,10 +24,13 @@
 	},
 	"devDependencies": {
 		"@biomejs/biome": "2.6.8",
+		"@cloudflare/workers-types": "5.20261127.1",
 		"@tailwindcss/vite": "4.3.5",
 		"tailwindcss": "4.3.5",
 		"typescript": "7.0.2",
 		"vite": "8.3.8",
-		"vite-plugin-solid": "2.11.16"
+		"vite-plugin-solid": "2.11.16",
+		"vitest": "5.1.2",
+		"wrangler": "4.169.0"
 	}
 }

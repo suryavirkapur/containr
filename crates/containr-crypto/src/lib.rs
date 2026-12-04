@@ -14,6 +14,7 @@ use rustls::ffdhe_groups::FfdheGroup;
 use rustls::{CipherSuite, Error, NamedGroup, PeerMisbehaved, ProtocolVersion};
 
 mod mlkem;
+pub mod release_signing;
 
 use mlkem::MLKEM768;
 
