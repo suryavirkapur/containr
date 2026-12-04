@@ -39,6 +39,12 @@ export type HostStats = {
 
 export const getHostStats = () => request<HostStats>("GET", "/api/system/stats");
 
+export type PostQuantumTlsStatus = {
+	hybrid_key_exchange_offered: boolean;
+	preferred_key_exchange_group: string | null;
+	key_exchange_groups: string[];
+};
+
 export type SystemInfo = {
 	version: string;
 	hostname: string;
@@ -50,6 +56,7 @@ export type SystemInfo = {
 	images: number;
 	base_domain: string;
 	public_ip: string | null;
+	post_quantum_tls: PostQuantumTlsStatus;
 };
 
 export const getSystemInfo = () => request<SystemInfo>("GET", "/api/system/info");

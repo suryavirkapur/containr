@@ -7278,6 +7278,34 @@
           }
         }
       },
+      "PostQuantumTlsStatus": {
+        "type": "object",
+        "description": "post-quantum tls status of the process-default rustls provider",
+        "required": [
+          "hybrid_key_exchange_offered",
+          "key_exchange_groups"
+        ],
+        "properties": {
+          "hybrid_key_exchange_offered": {
+            "type": "boolean",
+            "description": "whether X25519MLKEM768 is offered by users of the process default"
+          },
+          "key_exchange_groups": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "key exchange groups offered in preference order"
+          },
+          "preferred_key_exchange_group": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "first key exchange group offered to capable peers"
+          }
+        }
+      },
       "ProjectResponse": {
         "type": "object",
         "description": "project summary",
@@ -8485,7 +8513,8 @@
           "containers_running",
           "containers_total",
           "images",
-          "base_domain"
+          "base_domain",
+          "post_quantum_tls"
         ],
         "properties": {
           "base_domain": {
@@ -8529,6 +8558,9 @@
               "string",
               "null"
             ]
+          },
+          "post_quantum_tls": {
+            "$ref": "#/components/schemas/PostQuantumTlsStatus"
           },
           "public_ip": {
             "type": [

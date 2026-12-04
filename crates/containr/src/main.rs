@@ -165,8 +165,10 @@ struct DockerContainersArgs {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    // every tls client and server uses rustls with ring
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    // every rustls client and server uses the hybrid post-quantum provider
+    if containr_crypto::install_default().is_err() {
+        anyhow::bail!("rustls crypto provider was already installed");
+    }
     let cli = Cli::parse();
 
     match cli.command {

@@ -2,6 +2,8 @@
 
  Written entirely in Rust with the help of Codex.
 
+The public website source lives in [site/](site/).
+
 ## Install
 
 On a Linux server with Docker, as root:

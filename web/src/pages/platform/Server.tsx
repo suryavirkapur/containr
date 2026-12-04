@@ -157,6 +157,18 @@ const ServerPage = () => {
 											value: value().public_ip ?? "Not set",
 											mono: Boolean(value().public_ip),
 										},
+										{
+											label: "Post-quantum TLS",
+											value: value().post_quantum_tls.hybrid_key_exchange_offered
+												? `${value().post_quantum_tls.preferred_key_exchange_group ?? "Hybrid key exchange"} offered`
+												: "Not offered",
+											mono: value().post_quantum_tls.hybrid_key_exchange_offered,
+										},
+										{
+											label: "TLS key exchange",
+											value: value().post_quantum_tls.key_exchange_groups.join(" · ") || "Unknown",
+											mono: true,
+										},
 									]}
 								/>
 							)}

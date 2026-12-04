@@ -1808,6 +1808,15 @@ export interface components {
             /** @description true when reachable from other machines; false is loopback-only */
             public: boolean;
         };
+        /** @description post-quantum tls status of the process-default rustls provider */
+        PostQuantumTlsStatus: {
+            /** @description whether X25519MLKEM768 is offered by users of the process default */
+            hybrid_key_exchange_offered: boolean;
+            /** @description key exchange groups offered in preference order */
+            key_exchange_groups: string[];
+            /** @description first key exchange group offered to capable peers */
+            preferred_key_exchange_group?: string | null;
+        };
         /** @description project summary */
         ProjectResponse: {
             created_at: string;
@@ -2169,6 +2178,7 @@ export interface components {
             images: number;
             kernel?: string | null;
             os?: string | null;
+            post_quantum_tls: components["schemas"]["PostQuantumTlsStatus"];
             public_ip?: string | null;
             version: string;
         };

@@ -348,7 +348,8 @@ impl StorageManager {
         let creds =
             Credentials::new(access_key, secret_key, None, None, "containr");
 
-        // rustls with ring, matching the rest of containr
+        // aws-smithy builds its own ring-only provider here; its custom
+        // provider variant requires the unstable aws_sdk_unstable cfg
         let http_client = aws_smithy_http_client::Builder::new()
             .tls_provider(Provider::Rustls(CryptoMode::Ring))
             .build_https();

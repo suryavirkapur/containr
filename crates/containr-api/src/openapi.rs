@@ -143,6 +143,7 @@ use crate::handlers::{
             // system
             system::SystemStats,
             system::SystemInfoResponse,
+            system::PostQuantumTlsStatus,
             system::DiskUsageEntryResponse,
             system::DiskUsageResponse,
             system::CleanupRequest,

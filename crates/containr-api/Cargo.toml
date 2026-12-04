@@ -9,6 +9,7 @@ skip-web-build = []
 
 [dependencies]
 containr-common = { path = "../containr-common" }
+containr-crypto = { path = "../containr-crypto" }
 containr-runtime = { path = "../containr-runtime" }
 
 tokio = { workspace = true }
@@ -33,6 +34,7 @@ sha2 = { workspace = true }
 hex = { workspace = true }
 
 reqwest = { workspace = true }
+rustls = { workspace = true }
 uuid = { workspace = true }
 chrono = { workspace = true }
 async-trait = { workspace = true }

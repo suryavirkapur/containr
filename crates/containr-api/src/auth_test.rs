@@ -88,3 +88,36 @@ fn exec_token_rejects_different_container_id() {
         ),
     }
 }
+
+#[test]
+fn legacy_hs256_session_tokens_still_validate() {
+    let user_id = Uuid::new_v4();
+    let secret = "test-secret";
+    let claims = crate::auth::Claims {
+        sub: user_id,
+        email: "legacy@example.com".to_string(),
+        exp: chrono::Utc::now().timestamp() + 60,
+        iat: chrono::Utc::now().timestamp(),
+    };
+    let token = jsonwebtoken::encode(
+        &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
+        &claims,
+        &jsonwebtoken::EncodingKey::from_secret(secret.as_bytes())
+            .expect("test secret should be valid"),
+    )
+    .expect("legacy token should encode");
+
+    let claims = validate_token(&token, secret)
+        .expect("legacy hs256 token should validate");
+    assert_eq!(claims.sub, user_id);
+}
+
+#[test]
+fn new_session_tokens_use_hs512() {
+    let user_id = Uuid::new_v4();
+    let token = create_token(user_id, "user@example.com", "test-secret", 1)
+        .expect("token should be created");
+    let header = jsonwebtoken::decode_header(&token)
+        .expect("token header should decode");
+    assert_eq!(header.alg, jsonwebtoken::Algorithm::HS512);
+}
