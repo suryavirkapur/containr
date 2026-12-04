@@ -9,5 +9,9 @@
 		"binding": "ASSETS",
 		"run_worker_first": ["/api/*", "/install.sh"]
 	},
-	"routes": [{ "pattern": "containr.svk77.com", "custom_domain": true }]
+	"routes": [{ "pattern": "containr.svk77.com", "custom_domain": true }],
+	// the release feed lives in kv and a cron refreshes it, so requests
+	// never wait on (or get rate-limited by) the github api
+	"kv_namespaces": [{ "binding": "RELEASES", "id": "108aa13f658741c4a19a42cac99ebda6" }],
+	"triggers": { "crons": ["*/10 * * * *"] }
 }

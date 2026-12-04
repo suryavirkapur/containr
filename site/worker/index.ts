@@ -1,24 +1,25 @@
 /// <reference types="@cloudflare/workers-types" />
 
-import { latestRelease, normalizeChannel, normalizeReleases } from "./releases";
+import { latestRelease, normalizeChannel, normalizeReleases, type ReleaseFeed } from "./releases";
 
 type Env = {
 	ASSETS: Fetcher;
+	/// normalized feed, refreshed by the cron trigger
+	RELEASES: KVNamespace;
+	/// optional token so github api calls aren't rate-limited by the
+	/// shared cloudflare egress ip limit (60 requests an hour)
+	GITHUB_TOKEN?: string;
 };
 
 const githubReleasesUrl =
 	"https://api.github.com/repos/suryavirkapur/containr/releases?per_page=30";
-const freshTtlSeconds = 300;
-const staleTtlSeconds = 24 * 60 * 60;
+const feedKey = "feed";
+/// how long clients and the edge may reuse a response
+const maxAgeSeconds = 60;
+/// a feed older than this is refreshed inline instead of waiting for cron
+const staleAfterMs = 30 * 60 * 1000;
 
-class UpstreamError extends Error {
-	constructor(
-		message: string,
-		readonly status: number,
-	) {
-		super(message);
-	}
-}
+class UpstreamError extends Error {}
 
 const jsonResponse = (body: string, status: number, maxAge: number) =>
 	new Response(body, {
@@ -31,88 +32,57 @@ const jsonResponse = (body: string, status: number, maxAge: number) =>
 
 const errorBody = (message: string) => JSON.stringify({ error: message });
 
-const cacheKeys = (path: string, channel?: string) => {
-	const suffix = channel ? `?channel=${encodeURIComponent(channel)}` : "";
-	const base = `https://containr-feed.internal${path}${suffix}`;
-	return {
-		fresh: new Request(base),
-		stale: new Request(`${base}${suffix ? "&" : "?"}stale=1`),
+const fetchFeed = async (env: Env): Promise<ReleaseFeed> => {
+	const headers: Record<string, string> = {
+		accept: "application/vnd.github+json",
+		"user-agent": "containr-release-feed/1",
+		"x-github-api-version": "2022-11-28",
 	};
-};
+	if (env.GITHUB_TOKEN) headers.authorization = `Bearer ${env.GITHUB_TOKEN}`;
 
-const workerCache = () => (caches as unknown as { default: Cache }).default;
-
-const cached = async (key: Request, cacheStatus: string, warning?: string) => {
-	const match = await workerCache().match(key);
-	if (!match) return undefined;
-	const response = new Response(match.body, match);
-	response.headers.set("x-containr-cache", cacheStatus);
-	if (warning) response.headers.set("warning", warning);
-	return response;
-};
-
-const storeInCache = (
-	ctx: ExecutionContext,
-	freshKey: Request,
-	staleKey: Request,
-	body: string,
-	status: number,
-) => {
-	const writes = Promise.all([
-		workerCache().put(freshKey, jsonResponse(body, status, freshTtlSeconds)),
-		workerCache().put(staleKey, jsonResponse(body, status, staleTtlSeconds)),
-	]).catch(() => undefined);
-	ctx.waitUntil(writes);
-};
-
-const fetchGithubReleases = async () => {
 	let response: Response;
 	try {
 		response = await fetch(githubReleasesUrl, {
-			headers: {
-				accept: "application/vnd.github+json",
-				"user-agent": "containr-release-feed/1",
-			},
+			headers,
 			signal: AbortSignal.timeout(10_000),
 		});
 	} catch (error) {
-		throw new UpstreamError(
-			`github release lookup failed: ${error instanceof Error ? error.message : String(error)}`,
-			502,
-		);
+		const reason = error instanceof Error ? error.message : String(error);
+		throw new UpstreamError(`github release lookup failed: ${reason}`);
 	}
 	if (!response.ok) {
-		throw new UpstreamError(`github release lookup returned ${response.status}`, 502);
+		throw new UpstreamError(`github release lookup returned ${response.status}`);
 	}
-	return response.json();
+	return normalizeReleases(await response.json());
 };
 
-const releasePayload = async (pathname: string, channel: "stable" | "prerelease" | undefined) => {
-	const githubReleases = await fetchGithubReleases();
-	const feed = normalizeReleases(githubReleases);
-	if (pathname === "/api/releases") {
-		return { status: 200, body: JSON.stringify(feed) };
-	}
-
-	const release = latestRelease(feed.releases, channel ?? "stable");
-	if (!release) {
-		return {
-			status: 404,
-			body: errorBody(`no ${channel ?? "stable"} release is available`),
-		};
-	}
-	return {
-		status: 200,
-		body: JSON.stringify({
-			schema_version: 1,
-			generated_at: feed.generated_at,
-			channel: channel ?? "stable",
-			release,
-		}),
-	};
+const refreshFeed = async (env: Env) => {
+	const feed = await fetchFeed(env);
+	await env.RELEASES.put(feedKey, JSON.stringify(feed));
+	return feed;
 };
 
-const serveReleaseApi = async (ctx: ExecutionContext, url: URL) => {
+const storedFeed = async (env: Env) => {
+	const stored = await env.RELEASES.get<ReleaseFeed>(feedKey, "json");
+	return stored ?? undefined;
+};
+
+/// the stored feed, refreshed inline only when kv is empty or far older
+/// than the cron interval. a failed refresh falls back to the stored copy
+const loadFeed = async (env: Env) => {
+	const stored = await storedFeed(env);
+	const age = stored ? Date.now() - Date.parse(stored.generated_at) : Number.POSITIVE_INFINITY;
+	if (stored && age < staleAfterMs) return { feed: stored, status: "hit" };
+
+	try {
+		return { feed: await refreshFeed(env), status: "miss" };
+	} catch (error) {
+		if (stored) return { feed: stored, status: "stale" };
+		throw error;
+	}
+};
+
+const serveReleaseApi = async (env: Env, url: URL) => {
 	let channel: "stable" | "prerelease" | undefined;
 	if (url.pathname === "/api/releases/latest") {
 		channel = normalizeChannel(url.searchParams.get("channel"));
@@ -121,22 +91,34 @@ const serveReleaseApi = async (ctx: ExecutionContext, url: URL) => {
 		}
 	}
 
-	const keys = cacheKeys(url.pathname, channel);
-	const fresh = await cached(keys.fresh, "hit");
-	if (fresh) return fresh;
-
+	let loaded: Awaited<ReturnType<typeof loadFeed>>;
 	try {
-		const result = await releasePayload(url.pathname, channel);
-		storeInCache(ctx, keys.fresh, keys.stale, result.body, result.status);
-		const response = jsonResponse(result.body, result.status, freshTtlSeconds);
-		response.headers.set("x-containr-cache", "miss");
-		return response;
+		loaded = await loadFeed(env);
 	} catch (error) {
-		const stale = await cached(keys.stale, "stale", '110 - "stale release feed"');
-		if (stale) return stale;
 		const message = error instanceof UpstreamError ? error.message : "release lookup failed";
 		return jsonResponse(errorBody(message), 502, 0);
 	}
+
+	let response: Response;
+	if (!channel) {
+		response = jsonResponse(JSON.stringify(loaded.feed), 200, maxAgeSeconds);
+	} else {
+		const release = latestRelease(loaded.feed.releases, channel);
+		response = release
+			? jsonResponse(
+					JSON.stringify({
+						schema_version: 1,
+						generated_at: loaded.feed.generated_at,
+						channel,
+						release,
+					}),
+					200,
+					maxAgeSeconds,
+				)
+			: jsonResponse(errorBody(`no ${channel} release is available`), 404, maxAgeSeconds);
+	}
+	response.headers.set("x-containr-cache", loaded.status);
+	return response;
 };
 
 const serveInstallScript = async (request: Request, env: Env) => {
@@ -148,7 +130,7 @@ const serveInstallScript = async (request: Request, env: Env) => {
 };
 
 export default {
-	async fetch(request, env, ctx): Promise<Response> {
+	async fetch(request, env): Promise<Response> {
 		const url = new URL(request.url);
 		if (request.method !== "GET" && request.method !== "HEAD") {
 			return new Response(errorBody("method not allowed"), {
@@ -162,8 +144,17 @@ export default {
 
 		if (url.pathname === "/install.sh") return serveInstallScript(request, env);
 		if (url.pathname === "/api/releases" || url.pathname === "/api/releases/latest") {
-			return serveReleaseApi(ctx, url);
+			return serveReleaseApi(env, url);
 		}
 		return env.ASSETS.fetch(request);
+	},
+
+	async scheduled(_controller, env, ctx) {
+		ctx.waitUntil(
+			refreshFeed(env).then(
+				() => undefined,
+				(error) => console.error("release feed refresh failed", error),
+			),
+		);
 	},
 } satisfies ExportedHandler<Env>;

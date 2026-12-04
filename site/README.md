@@ -17,7 +17,7 @@ The Vite dev server runs at `http://127.0.0.1:4174`. Docs pages import `../docs/
 
 - serves `/install.sh` as `text/x-shellscript` from those static assets;
 - serves `/api/releases` and `/api/releases/latest?channel=stable|prerelease` as a normalized feed built from GitHub releases;
-- caches release responses for five minutes and keeps a stale fallback for GitHub outages.
+- refreshes that feed from GitHub every 10 minutes with a cron trigger and stores it in the `RELEASES` KV namespace, so requests never wait on GitHub or hit its rate limit. An optional `GITHUB_TOKEN` secret (`wrangler secret put GITHUB_TOKEN`) authenticates the refresh.
 
 Useful commands:
 
@@ -29,7 +29,7 @@ pnpm build
 pnpm dev:worker
 ```
 
-`pnpm dev:worker` rebuilds and starts `wrangler dev`. The release API calls the real unauthenticated GitHub API unless you change `worker/index.ts`.
+`pnpm dev:worker` rebuilds and starts `wrangler dev`. Locally the release API uses a local KV namespace and calls the real GitHub API on the first request.
 
 ## Deploy
 

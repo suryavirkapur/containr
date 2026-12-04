@@ -46,13 +46,16 @@ incomplete releases, in which case containr cannot install that release.
   for the newest non-prerelease release, or 404 when none exists.
 - `GET /api/releases/latest?channel=prerelease` considers both stable and
   prerelease tags.
-- Other channel values are a 400. Upstream GitHub failures are a 502 unless
-  an older cached response is available.
+- Other channel values are a 400. A 502 only happens when the worker has
+  never stored a feed and GitHub can't be reached.
 
-The worker caches successful and 404 release responses for five minutes and
-keeps a separate stale copy for up to 24 hours. The stale copy is only used
-when GitHub cannot be reached or returns an error, so containr servers do
-not exhaust the unauthenticated GitHub rate limit.
+A cron trigger refreshes the feed from GitHub every 10 minutes and stores it
+in Workers KV; requests are answered from KV, so containr servers never wait
+on GitHub or hit its rate limit. If the stored feed is older than 30 minutes
+(the cron has been failing), a request tries one inline refresh and serves
+the stored copy if that fails too. GitHub limits unauthenticated calls per
+egress IP, and Cloudflare's IPs are shared, so set a read-only token with
+`wrangler secret put GITHUB_TOKEN` if refreshes keep failing with 403.
 
 ## Configuration
 
