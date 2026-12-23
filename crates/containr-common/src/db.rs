@@ -3668,6 +3668,57 @@ mod tests {
     }
 
     #[test]
+    fn grants_created_by_the_upgrade_can_be_read() {
+        let (db, dir) = open_temp_db();
+        let mut app = seed_app(&db);
+        app.services[0].domains = vec!["app.example.com".to_string()];
+        app.services[0].cloudflare_domains =
+            vec!["app.example.com".to_string()];
+        db.save_app(&app).expect("save app");
+
+        // the row writes of migration 008, then 011, over an existing service
+        let run = |sql: &str, start: &str| {
+            let statement = sql
+                .lines()
+                .filter(|line| !line.trim_start().starts_with("--"))
+                .collect::<Vec<_>>()
+                .join("\n")
+                .split(';')
+                .map(str::trim)
+                .find(|statement| statement.starts_with(start))
+                .expect("statement")
+                .to_string();
+            db.store
+                .run(async {
+                    sqlx::query(sqlx::AssertSqlSafe(statement))
+                        .execute(&db.store.pool)
+                        .await
+                        .map_err(Error::from)?;
+                    Ok(())
+                })
+                .expect("run migration statement");
+        };
+        run(
+            include_str!("../migrations/008_cloudflare_domain_security.sql"),
+            "insert or ignore into cloudflare_domain_grants",
+        );
+        assert!(
+            db.cloudflare_domain_allowed(app.owner_id, "app.example.com")
+                .is_err(),
+            "008 alone leaves times the app cannot parse"
+        );
+        run(
+            include_str!("../migrations/011_cloudflare_grant_timestamps.sql"),
+            "update cloudflare_domain_grants",
+        );
+        assert!(db
+            .cloudflare_domain_allowed(app.owner_id, "app.example.com")
+            .expect("allowed"));
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn cloudflare_security_tables_enforce_suffixes_takeover_and_ownership() {
         let (db, dir) = open_temp_db();
         let app = seed_app(&db);

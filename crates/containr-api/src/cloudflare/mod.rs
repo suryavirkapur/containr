@@ -299,32 +299,51 @@ impl CloudflareManager {
 
         // the database is policy too: even if an invalid service row is
         // written by hand, sync never routes names outside an owner's grant
-        let claims = self.cloudflare_domain_claims();
+        //
+        // a database error is not a refusal: domains dropped here lose their
+        // tunnel route and dns record, so stop and leave cloudflare as it is
+        let checked = self.cloudflare_domain_claims().and_then(|claims| {
+            claims
+                .into_iter()
+                .map(|claim| {
+                    self.db
+                        .cloudflare_domain_allowed(
+                            claim.owner_id,
+                            &claim.domain,
+                        )
+                        .map(|allowed| (claim, allowed))
+                })
+                .collect::<containr_common::Result<Vec<_>>>()
+        });
+        let claims = match checked {
+            Ok(claims) => claims,
+            Err(error) => {
+                warn!(error = %error, "cloudflare sync skipped: could not read domains");
+                self.set_error(format!(
+                    "failed to read cloudflare domains: {}",
+                    error
+                ))
+                .await;
+                return;
+            }
+        };
         let mut counts: HashMap<String, usize> = HashMap::new();
-        for claim in &claims {
+        for (claim, _) in &claims {
             *counts.entry(claim.domain.clone()).or_insert(0) += 1;
         }
         let mut accepted = Vec::new();
         let mut domain_status = Vec::new();
         let mut errors = Vec::new();
-        for claim in claims {
+        for (claim, allowed) in claims {
             let error = if counts.get(&claim.domain).copied().unwrap_or(0) > 1 {
                 Some("hostname is claimed by more than one service".to_string())
+            } else if !allowed {
+                Some(format!(
+                    "owner has no cloudflare domain grant for {}",
+                    claim.domain
+                ))
             } else {
-                match self
-                    .db
-                    .cloudflare_domain_allowed(claim.owner_id, &claim.domain)
-                {
-                    Ok(true) => None,
-                    Ok(false) => Some(format!(
-                        "owner has no cloudflare domain grant for {}",
-                        claim.domain
-                    )),
-                    Err(error) => Some(format!(
-                        "failed to check cloudflare domain grant: {}",
-                        error
-                    )),
-                }
+                None
             };
             if let Some(error) = error {
                 warn!(domain = %claim.domain, error = %error, "cloudflare hostname rejected");
@@ -444,23 +463,23 @@ impl CloudflareManager {
 
     /// configured cloudflare hostnames with the service and owner claiming
     /// them. duplicates are left in place so sync can reject all claimants.
-    fn cloudflare_domain_claims(&self) -> Vec<CloudflareDomainClaim> {
+    fn cloudflare_domain_claims(
+        &self,
+    ) -> containr_common::Result<Vec<CloudflareDomainClaim>> {
         let mut claims = Vec::new();
-        if let Ok(apps) = self.db.list_apps() {
-            for app in apps {
-                for service in &app.services {
-                    for domain in service.cloudflare_domains() {
-                        claims.push(CloudflareDomainClaim {
-                            domain: normalize_domain(&domain),
-                            owner_id: app.owner_id,
-                            service_id: service.id,
-                        });
-                    }
+        for app in self.db.list_apps()? {
+            for service in &app.services {
+                for domain in service.cloudflare_domains() {
+                    claims.push(CloudflareDomainClaim {
+                        domain: normalize_domain(&domain),
+                        owner_id: app.owner_id,
+                        service_id: service.id,
+                    });
                 }
             }
         }
         claims.sort_by(|left, right| left.domain.cmp(&right.domain));
-        claims
+        Ok(claims)
     }
 
     /// every custom domain marked for cloudflare routing across all apps

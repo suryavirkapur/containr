@@ -3,6 +3,10 @@
 changelog
 =========
 
+0.1.19-alpha (2026-12-24)
+- fix upgrades from 0.1.17 or earlier taking cloudflare tunnel domains offline: the approvals 0.1.18 created for existing domains had times containr couldn't read, so every domain was dropped from the tunnel and its dns record deleted
+- a database error while syncing cloudflare now leaves the tunnel and its dns records as they are
+
 0.1.18-alpha (2026-12-24)
 - update system and website: `https://containr.svk77.com/install.sh` now serves the installer, a cloudflare worker publishes a cached normalized release feed, containr checks that feed before falling back to github, caches periodic update status for the admin sidebar, and can optionally auto-install when no deployment is running. releases can carry ML-DSA-65 signatures (`release-keygen` / `release-sign`, verified by the updater once the production public key is embedded); sha256 verification remains mandatory and install.sh keeps its posix sha256 check. see docs/updates.md
 - post-quantum tls hardening: rustls now prefers hybrid x25519mlkem768 key exchange (rustcrypto ml-kem-768 + ring x25519) with classical fallbacks, aes-128 tls cipher suites are disabled, new internal jwts use hs512 while accepting unexpired hs256 tokens, and `/api/system/info` plus the server page report the enabled key-exchange groups. honest limits remain for certificate signatures, github rs256/hmac contracts, classical-only peers, and the aws-sdk rustfs https client; see docs/security/post-quantum.md
