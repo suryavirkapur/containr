@@ -480,6 +480,8 @@ struct ServiceSpec {
     #[serde(default)]
     build_target: Option<String>,
     #[serde(default)]
+    build_network: Option<bool>,
+    #[serde(default)]
     build_args: Option<Vec<EnvVarSpec>>,
     #[serde(default)]
     command: Option<Vec<String>>,

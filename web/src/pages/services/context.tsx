@@ -73,6 +73,7 @@ export const toServiceInput = (
 		build_context: current.build_context ?? null,
 		dockerfile_path: current.dockerfile_path ?? null,
 		build_target: current.build_target ?? null,
+		build_network: current.build_network,
 		build_args: current.build_args.map((arg) => ({
 			key: arg.key,
 			value: arg.value,

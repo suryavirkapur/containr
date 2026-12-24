@@ -852,6 +852,7 @@ impl DeploymentWorker {
             context_path: context_path.to_string_lossy().to_string(),
             dockerfile,
             target: service.build_target.clone(),
+            network: service.build_network,
             build_args,
             unsupported_secret_args,
         })
@@ -919,6 +920,7 @@ impl DeploymentWorker {
             context_path: context_path.to_string_lossy().to_string(),
             dockerfile: Some(dockerfile),
             target: service.build_target.clone(),
+            network: service.build_network,
             build_args: Self::split_image_build_args(&service.build_args).0,
             unsupported_secret_args: Self::split_image_build_args(
                 &service.build_args,

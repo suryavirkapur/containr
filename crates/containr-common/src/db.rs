@@ -2733,6 +2733,10 @@ fn row_to_service(row: Option<&SqliteRow>) -> Result<Option<ContainerService>> {
         build_context: row.try_get("build_context").map_err(Error::from)?,
         dockerfile_path: row.try_get("dockerfile_path").map_err(Error::from)?,
         build_target: row.try_get("build_target").map_err(Error::from)?,
+        build_network: row
+            .try_get::<i32, _>("build_network")
+            .map_err(Error::from)?
+            != 0,
         build_args: serde_json::from_str(&build_args).unwrap_or_default(),
         command: command.and_then(|c| serde_json::from_str(&c).ok()),
         entrypoint: entrypoint.and_then(|e| serde_json::from_str(&e).ok()),
@@ -3177,9 +3181,9 @@ async fn insert_service(
     };
 
     sqlx::query(
-        r#"INSERT INTO services (id, app_id, name, image, service_type, port, expose_http, additional_ports, replicas, memory_limit, cpu_limit, pids_limit, legacy_no_default_limits, depends_on, health_check, restart_policy, registry_auth, env_vars, domains, http_only_domains, cloudflare_domains, build_context, dockerfile_path, build_target, build_args, command, entrypoint, working_dir, schedule, mounts, notes, basic_auth, login_gate, port_mappings, files, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-           ON CONFLICT(id) DO UPDATE SET app_id=excluded.app_id, name=excluded.name, image=excluded.image, service_type=excluded.service_type, port=excluded.port, expose_http=excluded.expose_http, additional_ports=excluded.additional_ports, replicas=excluded.replicas, memory_limit=excluded.memory_limit, cpu_limit=excluded.cpu_limit, pids_limit=excluded.pids_limit, legacy_no_default_limits=excluded.legacy_no_default_limits, depends_on=excluded.depends_on, health_check=excluded.health_check, restart_policy=excluded.restart_policy, registry_auth=excluded.registry_auth, env_vars=excluded.env_vars, domains=excluded.domains, http_only_domains=excluded.http_only_domains, cloudflare_domains=excluded.cloudflare_domains, build_context=excluded.build_context, dockerfile_path=excluded.dockerfile_path, build_target=excluded.build_target, build_args=excluded.build_args, command=excluded.command, entrypoint=excluded.entrypoint, working_dir=excluded.working_dir, schedule=excluded.schedule, mounts=excluded.mounts, notes=excluded.notes, basic_auth=excluded.basic_auth, login_gate=excluded.login_gate, port_mappings=excluded.port_mappings, files=excluded.files, created_at=excluded.created_at, updated_at=excluded.updated_at"#
+        r#"INSERT INTO services (id, app_id, name, image, service_type, port, expose_http, additional_ports, replicas, memory_limit, cpu_limit, pids_limit, legacy_no_default_limits, depends_on, health_check, restart_policy, registry_auth, env_vars, domains, http_only_domains, cloudflare_domains, build_context, dockerfile_path, build_target, build_network, build_args, command, entrypoint, working_dir, schedule, mounts, notes, basic_auth, login_gate, port_mappings, files, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET app_id=excluded.app_id, name=excluded.name, image=excluded.image, service_type=excluded.service_type, port=excluded.port, expose_http=excluded.expose_http, additional_ports=excluded.additional_ports, replicas=excluded.replicas, memory_limit=excluded.memory_limit, cpu_limit=excluded.cpu_limit, pids_limit=excluded.pids_limit, legacy_no_default_limits=excluded.legacy_no_default_limits, depends_on=excluded.depends_on, health_check=excluded.health_check, restart_policy=excluded.restart_policy, registry_auth=excluded.registry_auth, env_vars=excluded.env_vars, domains=excluded.domains, http_only_domains=excluded.http_only_domains, cloudflare_domains=excluded.cloudflare_domains, build_context=excluded.build_context, dockerfile_path=excluded.dockerfile_path, build_target=excluded.build_target, build_network=excluded.build_network, build_args=excluded.build_args, command=excluded.command, entrypoint=excluded.entrypoint, working_dir=excluded.working_dir, schedule=excluded.schedule, mounts=excluded.mounts, notes=excluded.notes, basic_auth=excluded.basic_auth, login_gate=excluded.login_gate, port_mappings=excluded.port_mappings, files=excluded.files, created_at=excluded.created_at, updated_at=excluded.updated_at"#
     )
     .bind(svc.id.to_string())
     .bind(svc.app_id.to_string())
@@ -3205,6 +3209,7 @@ async fn insert_service(
     .bind(&svc.build_context)
     .bind(&svc.dockerfile_path)
     .bind(&svc.build_target)
+    .bind(if svc.build_network { 1 } else { 0 })
     .bind(serde_json::to_string(&svc.build_args)?)
     .bind(command)
     .bind(entrypoint)
@@ -3714,6 +3719,20 @@ mod tests {
         assert!(db
             .cloudflare_domain_allowed(app.owner_id, "app.example.com")
             .expect("allowed"));
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn build_network_is_off_by_default_and_survives_a_save() {
+        let (db, dir) = open_temp_db();
+        let mut app = seed_app(&db);
+        assert!(!app.services[0].build_network);
+
+        app.services[0].build_network = true;
+        db.save_app(&app).expect("save app");
+        let loaded = db.get_app(app.id).expect("get app").expect("app exists");
+        assert!(loaded.services[0].build_network);
 
         let _ = std::fs::remove_dir_all(dir);
     }

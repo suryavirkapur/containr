@@ -606,6 +606,10 @@ pub struct ContainerService {
     pub dockerfile_path: Option<String>,
     #[serde(default)]
     pub build_target: Option<String>,
+    /// let dockerfile `RUN` steps use the network. off by default, so
+    /// builds are isolated unless the owner opts in
+    #[serde(default)]
+    pub build_network: bool,
     #[serde(default)]
     pub build_args: Vec<BuildArg>,
     #[serde(default)]
@@ -674,6 +678,7 @@ impl ContainerService {
             build_context: None,
             dockerfile_path: None,
             build_target: None,
+            build_network: false,
             build_args: Vec::new(),
             command: None,
             entrypoint: None,

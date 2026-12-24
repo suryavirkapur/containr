@@ -90,5 +90,14 @@ history. The current Docker API build path does not support BuildKit secret
 mounts, so secret-marked build arguments are withheld from builds and the
 deployment log notes that they were not passed. Use runtime environment
 variables for secrets, or arrange for the Dockerfile to use non-secret build
-configuration only. Builds run with Docker build networking set to `none`, so
-`RUN` steps cannot reach the internet, the host, or other containers.
+configuration only.
+
+## Build network access
+
+Builds run with Docker build networking set to `none` by default, so `RUN`
+steps cannot reach the internet, the host, or other containers. Steps that
+download packages (`npm ci`, `apt-get install`, `cargo build`) fail without
+it. Turn on "Network access during builds" in the service's settings, or send
+`build_network: true` in the API, to run that service's builds on Docker's
+default network. Only do this for Dockerfiles you trust: their `RUN` steps can
+then reach the internet, the host, and published ports.
