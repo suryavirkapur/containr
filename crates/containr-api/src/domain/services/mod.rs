@@ -238,6 +238,8 @@ pub struct ServiceSettingsServiceResponse {
     pub build_context: Option<String>,
     pub dockerfile_path: Option<String>,
     pub build_target: Option<String>,
+    /// dockerfile `RUN` steps can use the network
+    pub build_network: bool,
     pub build_args: Vec<EditableEnvVarResponse>,
     pub command: Option<Vec<String>>,
     pub entrypoint: Option<Vec<String>>,
@@ -561,6 +563,9 @@ pub struct ServiceRequest {
     pub build_context: Option<String>,
     pub dockerfile_path: Option<String>,
     pub build_target: Option<String>,
+    /// let dockerfile `RUN` steps use the network, e.g. to install packages.
+    /// off for new services; absent keeps the current value
+    pub build_network: Option<bool>,
     pub build_args: Option<Vec<EnvVarRequest>>,
     pub command: Option<Vec<String>>,
     pub entrypoint: Option<Vec<String>>,
@@ -3293,6 +3298,7 @@ fn service_settings_service_response(
         build_context: service.build_context.clone(),
         dockerfile_path: service.dockerfile_path.clone(),
         build_target: service.build_target.clone(),
+        build_network: service.build_network,
         build_args: service
             .build_args
             .iter()
@@ -3419,6 +3425,7 @@ fn service_request_from_model(service: &ContainerService) -> ServiceRequest {
         build_context: service.build_context.clone(),
         dockerfile_path: service.dockerfile_path.clone(),
         build_target: service.build_target.clone(),
+        build_network: Some(service.build_network),
         build_args: if service.build_args.is_empty() {
             None
         } else {
@@ -4754,6 +4761,8 @@ fn build_services(
             Some(build_target) => normalize_optional_string(Some(build_target)),
             None => service.build_target.clone(),
         };
+        service.build_network =
+            request.build_network.unwrap_or(service.build_network);
         service.build_args =
             build_service_build_args(request.build_args, &service.build_args)?;
         service.command = normalize_optional_args(

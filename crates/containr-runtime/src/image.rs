@@ -38,6 +38,8 @@ pub struct ImageBuildConfig {
     pub context_path: String,
     pub dockerfile: Option<String>,
     pub target: Option<String>,
+    /// let `RUN` steps use docker's default network instead of none
+    pub network: bool,
     /// non-secret build arguments. secret-marked arguments are never put
     /// here because classic docker build-args persist in image metadata.
     pub build_args: HashMap<String, String>,
@@ -208,6 +210,7 @@ impl ImageManager {
             context_path: context_path.to_string(),
             dockerfile: dockerfile.map(|value| value.to_string()),
             target: None,
+            network: false,
             build_args: HashMap::new(),
             unsupported_secret_args: Vec::new(),
         };
@@ -230,6 +233,7 @@ impl ImageManager {
             context_path: context_path.to_string(),
             dockerfile: dockerfile.map(|value| value.to_string()),
             target: None,
+            network: false,
             build_args: HashMap::new(),
             unsupported_secret_args: Vec::new(),
         };
@@ -290,6 +294,12 @@ impl ImageManager {
             "building image with containerfile"
         );
 
+        if !config.network {
+            log_line(
+                "build steps have no network access; turn on network access for builds in the service settings if they download packages",
+            );
+        }
+
         if !config.unsupported_secret_args.is_empty() {
             log_line(
                 "secret build arguments were not passed: this docker build                  api does not support buildkit secrets",
@@ -330,7 +340,7 @@ impl ImageManager {
                 Some(config.build_args.clone())
             },
             target: config.target.clone().unwrap_or_default(),
-            networkmode: Some("none".to_string()),
+            networkmode: build_network_mode(config.network),
             rm: true,
             ..Default::default()
         };
@@ -545,11 +555,29 @@ pub fn resolve_registry_server(
     }
 }
 
+/// docker network mode for build steps. none leaves docker's default
+/// network in place; "none" cuts `RUN` steps off from any network.
+fn build_network_mode(network: bool) -> Option<String> {
+    if network {
+        None
+    } else {
+        Some("none".to_string())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        normalize_image_reference, resolve_registry_server, ImageBuildConfig,
+        build_network_mode, normalize_image_reference, resolve_registry_server,
+        ImageBuildConfig,
     };
+
+    #[test]
+    fn builds_are_isolated_unless_network_is_turned_on() {
+        assert!(!ImageBuildConfig::default().network);
+        assert_eq!(build_network_mode(false).as_deref(), Some("none"));
+        assert_eq!(build_network_mode(true), None);
+    }
 
     #[test]
     fn build_config_defaults_carry_no_secret_names() {

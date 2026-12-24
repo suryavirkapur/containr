@@ -41,6 +41,7 @@ type Draft = {
 	buildContext: string;
 	dockerfilePath: string;
 	buildTarget: string;
+	buildNetwork: boolean;
 	buildArgs: EnvRow[];
 	healthEnabled: boolean;
 	healthPath: string;
@@ -258,6 +259,7 @@ const AppSettings = () => {
 			buildContext: service.build_context ?? "",
 			dockerfilePath: service.dockerfile_path ?? "",
 			buildTarget: service.build_target ?? "",
+			buildNetwork: service.build_network,
 			buildArgs: service.build_args.map((arg) => ({
 				key: arg.key,
 				value: arg.value,
@@ -320,6 +322,7 @@ const AppSettings = () => {
 			build_context: draft.buildContext.trim() || null,
 			dockerfile_path: draft.dockerfilePath.trim() || null,
 			build_target: draft.buildTarget.trim() || null,
+			build_network: draft.buildNetwork,
 			build_args: draft.buildArgs
 				.filter((arg) => arg.key.trim())
 				.map((arg) => ({ key: arg.key.trim(), value: arg.value, secret: arg.secret })),
@@ -614,6 +617,16 @@ const AppSettings = () => {
 									emptyLabel="No build arguments."
 								/>
 							</Field>
+							<SettingRow
+								title="Network access during builds"
+								description="Lets Dockerfile steps download packages, for example with npm ci. Build steps can then also reach other services on this server."
+							>
+								<Switch
+									checked={draft.buildNetwork}
+									onChange={(value) => set("buildNetwork", value)}
+									label="Network access during builds"
+								/>
+							</SettingRow>
 						</div>
 					</Card>
 

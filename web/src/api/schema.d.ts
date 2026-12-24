@@ -1993,6 +1993,11 @@ export interface components {
             basic_auth?: components["schemas"]["BasicAuthRequest"] | null;
             build_args?: components["schemas"]["EnvVarRequest"][] | null;
             build_context?: string | null;
+            /**
+             * @description let dockerfile `RUN` steps use the network, e.g. to install packages.
+             *     off for new services; absent keeps the current value
+             */
+            build_network?: boolean | null;
             build_target?: string | null;
             /**
              * @description custom domains to serve through the cloudflare tunnel. entries must
@@ -2056,6 +2061,8 @@ export interface components {
             basic_auth?: components["schemas"]["BasicAuthResponse"] | null;
             build_args: components["schemas"]["EditableEnvVarResponse"][];
             build_context?: string | null;
+            /** @description dockerfile `RUN` steps can use the network */
+            build_network: boolean;
             build_target?: string | null;
             /** @description custom domains served through the cloudflare tunnel */
             cloudflare_domains: string[];

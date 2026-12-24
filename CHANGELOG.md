@@ -3,6 +3,10 @@
 changelog
 =========
 
+0.1.20-alpha (2026-12-24)
+- fix dockerfile builds that download packages (`npm ci`, `apt-get install`): 0.1.18 cut every build off from the network. services now have a "Network access during builds" setting (`build_network` in the api). it's off by default, so turn it on for each service that needs it
+- the build log says when a build has no network access
+
 0.1.19-alpha (2026-12-24)
 - fix upgrades from 0.1.17 or earlier taking cloudflare tunnel domains offline: the approvals 0.1.18 created for existing domains had times containr couldn't read, so every domain was dropped from the tunnel and its dns record deleted
 - a database error while syncing cloudflare now leaves the tunnel and its dns records as they are

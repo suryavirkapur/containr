@@ -282,6 +282,7 @@ export type ServiceInput = {
 	build_context?: string | null;
 	dockerfile_path?: string | null;
 	build_target?: string | null;
+	build_network?: boolean;
 	build_args?: EnvVarInput[];
 	command?: string[] | null;
 	entrypoint?: string[] | null;
